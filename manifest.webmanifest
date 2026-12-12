@@ -1,0 +1,20 @@
+{
+  "name": "Card to Contact",
+  "short_name": "Card2Contact",
+  "description": "Scan business cards and contact QR codes into your phone's contacts — works offline.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1240e0",
+  "theme_color": "#1240e0",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Scan a card", "url": "./", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "Contacts", "url": "./#contacts", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }
+  ]
+}

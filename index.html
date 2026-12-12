@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Card to Contact</title>
+<meta name="description" content="Scan business cards and contact QR codes into your phone's contacts — works offline.">
+<meta name="theme-color" content="#1240e0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Card2Contact">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b0b10,#eef0f7);--mute:light-dark(#4a5068,#a3a9c2);--zone:light-dark(#eef2ff,#141a30);--line:light-dark(#cdd6f5,#27304f);--blue:#1240e0;--blue2:light-dark(#1240e0,#7d97ff);--ok:light-dark(#0a7a3d,#4fd38a);--bad:light-dark(#b3261e,#ff8a80);--warn:light-dark(#8a5a00,#ffcf66)}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100dvh;-webkit-tap-highlight-color:transparent}
+h1,h2,h3{font-weight:700;line-height:1.1;margin:0;letter-spacing:-.01em}
+button,input,textarea,select{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;border-radius:10px;border:1.5px solid var(--blue2);background:transparent;color:var(--blue2);padding:0 16px;font-weight:600;cursor:pointer}
+button.pri{background:var(--blue);border-color:var(--blue);color:#fff}
+button.del{border-color:var(--bad);color:var(--bad)}button.del.pri{background:var(--bad);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid var(--blue2);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header{background:var(--blue);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px}
+header .in{max-width:720px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px}
+header h1{font-size:22px}
+.net{font-size:12px;font-weight:600;border-radius:99px;padding:3px 10px;background:rgba(255,255,255,.18);white-space:nowrap}
+.net.off{background:#ffcf66;color:#2a1d00}
+main{overflow:hidden;position:relative}
+.view{position:absolute;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.scroll{overflow-y:auto;overscroll-behavior:contain;padding:14px 16px 20px}
+.wrap{max-width:720px;margin:0 auto;width:100%}
+.top{padding:14px 16px 0}.top .wrap{display:grid;gap:10px}.top h2{font-size:24px}
+.toprow{display:flex;justify-content:space-between;align-items:center;gap:10px}
+nav.tabs{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line);background:var(--bg);padding-bottom:env(safe-area-inset-bottom)}
+nav.tabs button{border:0;border-radius:0;min-height:58px;color:var(--mute);font-weight:500;font-size:12px;display:grid;place-items:center;gap:2px;padding:6px 2px;position:relative}
+nav.tabs svg{width:22px;height:22px}
+nav.tabs button[aria-current=page]{color:var(--blue2);font-weight:700}
+nav.tabs button[aria-current=page]::before{content:"";position:absolute;top:0;left:22%;right:22%;height:3px;background:var(--blue2);border-radius:0 0 3px 3px}
+.badge{position:absolute;top:5px;left:calc(50% + 6px);background:var(--blue);color:#fff;border-radius:99px;font-size:11px;padding:0 6px;line-height:17px;font-weight:700}
+.badge.warn{background:#e8590c}
+.status{font-size:14px;min-height:22px;color:var(--mute);margin-top:8px}
+.status.ok{color:var(--ok)}.status.bad{color:var(--bad)}
+.hint{font-size:13px;color:var(--mute);margin:8px 0 0}
+label{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
+input[type=text],input[type=email],input[type=tel],input[type=url],input[type=search],textarea,select{width:100%;min-height:44px;border:1.5px solid var(--line);border-radius:9px;background:var(--bg);padding:9px 11px}
+textarea{resize:vertical;line-height:1.45}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}.grid .w{grid-column:1/-1}
+@media(max-width:520px){.grid{grid-template-columns:minmax(0,1fr)}}
+.chk{display:flex;gap:12px;align-items:center;font-size:15px;color:var(--ink);min-height:48px;border-bottom:1px solid var(--line);font-weight:400}
+.chk:last-child{border-bottom:0}
+.chk input{width:22px;height:22px;accent-color:var(--blue);flex:none}
+.panel{background:var(--zone);border:1px solid var(--line);border-radius:14px;padding:14px}
+.panel h3{font-size:17px;margin-bottom:10px}
+.acts{display:flex;flex-wrap:wrap;gap:8px}.acts>*{flex:1 1 140px}
+.acts a{min-height:44px;display:inline-flex;align-items:center;justify-content:center;border:1.5px solid var(--blue2);border-radius:10px;color:var(--blue2);font-weight:600;text-decoration:none;padding:0 12px;text-align:center;overflow-wrap:anywhere}
+.av{width:52px;height:52px;border-radius:50%;background:var(--blue);color:#fff;display:grid;place-items:center;font-weight:700;font-size:19px;overflow:hidden;flex:none}
+.av img{width:100%;height:100%;object-fit:cover}
+.sumc{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:center;margin-bottom:14px}
+.sumc b{display:block;font-size:18px}.sumc span{color:var(--mute);font-size:14px;overflow-wrap:anywhere}
+.banner{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--zone);border:1px solid var(--line);border-left:4px solid var(--blue2);border-radius:10px;padding:10px 12px;font-size:14px;margin-bottom:12px}
+.banner button{min-height:38px}
+.toast{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#0b0b10;color:#fff;border-radius:10px;padding:10px 14px;font-size:14px;max-width:calc(100% - 32px);z-index:9;box-shadow:0 6px 24px rgba(0,0,0,.3)}
+</style>
+</head>
+<body>
+<header><div class="in"><h1>Card to Contact</h1><span class="net" id="net">Online</span></div></header>
+
+<main>
+<style>
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:12px 16px 0;max-width:752px;margin:0 auto;width:100%}
+.steps button{border:0;border-radius:0;padding:0;min-height:44px;display:grid;gap:6px;align-content:start;text-align:left;color:var(--mute);font-weight:500;font-size:13px}
+.steps button::before{content:"";height:5px;border-radius:3px;background:var(--line)}
+.steps button.done{color:var(--ink)}.steps button.done::before{background:var(--blue2)}
+.steps button[aria-current=step]{color:var(--blue2);font-weight:700}.steps button[aria-current=step]::before{background:var(--blue2)}
+.step h2{font-size:26px;margin-bottom:4px}
+.step .sub{color:var(--mute);font-size:15px;margin:0 0 14px}
+.foot{border-top:1px solid var(--line);padding:10px 16px;background:var(--bg)}
+.foot .wrap{display:flex;gap:10px}.foot button{flex:1}.foot #next{flex:2}
+.editing{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--blue);color:#fff;border-radius:10px;padding:6px 6px 6px 12px;margin-bottom:12px;font-weight:600;font-size:14px}
+.editing button{border-color:#fff;color:#fff;min-height:38px;padding:0 12px}
+.cap{display:grid;place-items:center;border:2px dashed var(--line);border-radius:16px;min-height:min(42dvh,360px);background:var(--zone);text-align:center;padding:16px;cursor:pointer;overflow:hidden;position:relative}
+.cap svg{width:84px;height:84px;color:var(--blue2)}
+.cap p{margin:8px 0 0;color:var(--mute);font-size:15px}
+.cap img{max-width:100%;max-height:min(40dvh,340px);object-fit:contain;border-radius:10px}
+.prog{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:10px}
+.prog i{display:block;height:100%;width:0;background:var(--blue2);transition:width .2s}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips button{min-height:36px;border-radius:99px;font-size:14px;padding:4px 12px;border-color:var(--line);color:var(--ink);font-weight:500;text-align:left;line-height:1.3}
+.chips button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff}
+.assign{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.assign button{min-height:36px;font-size:13px;padding:0 10px;flex:1 1 auto}
+details.ocr{margin-top:14px}
+details.ocr summary{min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer;color:var(--blue2)}
+input[type=file]{display:none}
+.qrbox{display:grid;place-items:center;background:#fff;border-radius:14px;padding:14px;margin:0 auto;width:min(100%,320px)}
+.qrbox svg{width:100%;height:auto}
+</style>
+<section class="view" id="v-scan">
+  <div class="steps" id="steps"><button data-s="1">1 Capture</button><button data-s="2">2 Review</button><button data-s="3">3 Save</button><button data-s="4">4 Email</button></div>
+  <div class="scroll" id="wizScroll"><div class="wrap">
+
+    <div class="step" data-step="1">
+      <div class="banner" id="setup" hidden><span>First, add your own details — they go on your QR code and the card you send.</span><button class="pri" id="btnSetup">Set up</button></div>
+      <h2>Capture the card</h2>
+      <p class="sub">Business card, contact QR code, name tag or email signature. Works offline.</p>
+      <div class="cap" id="cap" role="button" tabindex="0" aria-label="Take a photo">
+        <div id="capEmpty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.6"/></svg><p>Tap to take a photo</p></div>
+        <img id="prev" alt="Photo of the card" hidden>
+      </div>
+      <div class="prog" id="prog" hidden><i id="progBar"></i></div>
+      <div class="acts" style="margin-top:12px"><button class="pri" id="btnCam">Take photo</button><button id="btnUp">Upload photo</button></div>
+      <input type="file" id="fCam" accept="image/*" capture="environment"><input type="file" id="fUp" accept="image/*">
+      <div class="status" id="st1"></div>
+    </div>
+
+    <div class="step" data-step="2" hidden>
+      <div class="editing" id="editing" hidden><span id="editTxt"></span><button id="btnCancelEdit">Stop editing</button></div>
+      <h2>Review the details</h2>
+      <p class="sub">Fix anything read wrong. Tap a line under "Scanned text" to put it in a field.</p>
+      <div class="grid" id="fields"></div>
+      <details class="ocr" id="ocrBox" hidden><summary>Scanned text — tap a line to use it</summary>
+        <div class="chips" id="ocrChips"></div>
+        <div class="assign" id="assign" hidden></div>
+      </details>
+      <div class="status" id="st2"></div>
+    </div>
+
+    <div class="step" data-step="3" hidden>
+      <h2>Save the contact</h2>
+      <p class="sub">Puts their contact card (.vcf) on your phone — no internet needed.</p>
+      <div class="sumc" id="sum3"></div>
+      <div class="panel">
+        <label class="chk"><input type="checkbox" id="optPhoto"> Use the card photo as their contact picture</label>
+        <label class="chk"><input type="checkbox" id="optQueue"> Queue an email with my card for them</label>
+      </div>
+      <div class="acts" style="margin-top:12px"><button id="btnShareC">Share contact…</button></div>
+      <p class="hint">"Save contact" downloads the .vcf: tap it, then Add to contacts / Create new contact. "Share contact…" opens your phone's share menu (choose Contacts where offered).</p>
+      <div class="status" id="st3"></div>
+    </div>
+
+    <div class="step" data-step="4" hidden>
+      <h2>Send them your card</h2>
+      <div class="banner" id="offNote" hidden>You're offline — the email waits in Outbox. Or let them scan your QR right now.</div>
+      <div class="mail" style="display:grid;gap:10px">
+        <label>To<input type="email" id="mTo" placeholder="their email"></label>
+        <label>Subject<input type="text" id="mSub"></label>
+        <label>Message<textarea id="mBody" rows="8"></textarea></label>
+      </div>
+      <div class="acts" style="margin-top:12px">
+        <button class="pri" id="btnShareMail">Send with my card…</button>
+        <button id="btnMailto">Open email app</button>
+        <button id="btnQueue">Keep in Outbox</button>
+        <button id="btnMyQR">Show my QR</button>
+      </div>
+      <p class="hint">"Send with my card…" copies their address, then opens the share menu with your .vcf attached — pick Gmail and paste the address in To. "Open email app" fills in everything except the attachment.</p>
+      <div class="status" id="st4"></div>
+    </div>
+
+  </div></div>
+  <div class="foot"><div class="wrap"><button id="back">Back</button><button class="pri" id="next">Next</button></div></div>
+</section>
+
+<style>
+.list{list-style:none;margin:0;padding:0}
+.list li{border-bottom:1px solid var(--line)}
+.row{width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;border:0;border-radius:0;padding:10px 0;color:var(--ink);text-align:left;font-weight:400;min-height:64px}
+.row .av{width:44px;height:44px;font-size:15px}
+.row b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row span{display:block;color:var(--mute);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row i{font-style:normal;color:var(--mute);font-size:20px}
+.empty{color:var(--mute);text-align:center;padding:40px 10px}
+.det dl{margin:0 0 14px;display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:6px 10px;font-size:15px}
+.det dt{color:var(--mute)}.det dd{margin:0;overflow-wrap:anywhere}
+.det .photo{width:100%;max-height:240px;object-fit:contain;border-radius:12px;background:var(--zone);margin-bottom:12px}
+.confirm{border:1.5px solid var(--bad);border-radius:12px;padding:12px;display:grid;gap:10px;font-size:15px;margin-top:10px}
+.seg{display:flex;gap:6px}.seg button{min-height:36px;border-radius:99px;font-size:14px;padding:0 14px;border-color:var(--line);color:var(--ink);font-weight:500}
+.seg button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff}
+</style>
+<section class="view" id="v-contacts" hidden>
+  <div class="top"><div class="wrap">
+    <div class="toprow"><h2 id="cTitle">Contacts</h2><button class="pri" id="btnAdd">+ New</button></div>
+    <div id="cTools" style="display:grid;gap:8px"><input type="search" id="q" placeholder="Search name, company, email, phone"><div class="seg" id="sortSeg"><button data-k="recent">Recent</button><button data-k="name">A–Z</button><button data-k="company">Company</button></div></div>
+  </div></div>
+  <div class="scroll"><div class="wrap"><ul class="list" id="cList"></ul><div class="det" id="cDet" hidden></div></div></div>
+  <div></div>
+</section>
+
+<section class="view" id="v-outbox" hidden>
+  <div class="top"><div class="wrap"><h2>Outbox</h2><p class="hint" style="margin:0">Emails with your card, waiting to be sent. Send them when you're back online.</p></div></div>
+  <div class="scroll"><div class="wrap"><div id="oList"></div></div></div>
+  <div></div>
+</section>
+
+<style>
+.day{font-weight:700;font-size:14px;color:var(--mute);padding:14px 0 4px}
+.ev{display:grid;grid-template-columns:4.6em auto minmax(0,1fr);gap:10px;align-items:center;width:100%;border:0;border-radius:0;border-bottom:1px solid var(--line);padding:10px 0;color:var(--ink);text-align:left;font-weight:400;min-height:52px}
+.ev time{color:var(--mute);font-size:13px}
+.ev .k{font-size:12px;font-weight:700;border-radius:6px;padding:2px 8px;background:var(--zone);color:var(--blue2);white-space:nowrap}
+.ev .k.x{color:var(--bad)}
+.ev span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+<section class="view" id="v-activity" hidden>
+  <div class="top"><div class="wrap"><h2>Activity</h2><div class="seg" id="aFilter" style="flex-wrap:wrap"></div></div></div>
+  <div class="scroll"><div class="wrap"><div id="aList"></div></div></div>
+  <div></div>
+</section>
+
+<style>
+.menu{display:grid;gap:8px}
+.menu>button{display:flex;justify-content:space-between;align-items:center;text-align:left;border-color:var(--line);color:var(--ink);font-weight:600;min-height:54px;background:var(--zone)}
+.menu>button span{color:var(--mute);font-weight:400;font-size:13px}
+.sub-h{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.sub-h button{min-height:40px;padding:0 12px}
+.tags{font-size:13px;color:var(--mute);margin:0}
+.tags code{background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:0 5px}
+.danger{border:1.5px solid var(--bad);border-radius:14px;padding:14px;display:grid;gap:10px}
+.danger h3{color:var(--bad)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:14px}.kv dt{color:var(--mute)}.kv dd{margin:0}
+ol.howto{margin:0;padding-left:20px;display:grid;gap:6px;font-size:15px}
+</style>
+<section class="view" id="v-more" hidden>
+  <div class="top"><div class="wrap"><h2 id="mTitle">More</h2></div></div>
+  <div class="scroll"><div class="wrap">
+
+    <div class="menu" id="moreMenu">
+      <button data-p="qr">My QR code<span>Let people scan your card</span></button>
+      <button data-p="me">My details<span>Name, title, number, email</span></button>
+      <button data-p="tpl">Email message<span>Template sent with your card</span></button>
+      <button data-p="sync">Backup &amp; sync<span>Export, import, sync with Claude</span></button>
+      <button data-p="install">Install &amp; offline<span id="instState">Home screen and storage</span></button>
+      <button data-p="danger">Danger zone<span>Delete everything</span></button>
+    </div>
+
+    <div class="pane" data-pane="qr" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div class="qrbox" id="myQR"></div>
+      <p class="hint" style="text-align:center">They point their camera at this and tap the contact that pops up.</p>
+      <div class="acts" style="margin-top:10px"><button id="btnMyVcf">Save my .vcf</button><button id="btnMyShare">Share my card…</button></div>
+    </div>
+
+    <div class="pane" data-pane="me" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div class="panel"><div class="grid" id="mine"></div><p class="hint">Used for your QR code and the card you send. Saved on this phone.</p></div>
+    </div>
+
+    <div class="pane" data-pane="tpl" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div class="panel" style="display:grid;gap:10px">
+        <label>Subject<input type="text" id="tSub"></label>
+        <label>Message<textarea id="tBody" rows="12"></textarea></label>
+        <p class="tags">Placeholders: <code>{first}</code> <code>{name}</code> <code>{company}</code> <code>{my_signature}</code> (your name, title, organization, email and number from My details)</p>
+        <label class="chk"><input type="checkbox" id="defQueue"> Queue this email automatically for every new contact</label>
+        <label class="chk"><input type="checkbox" id="defPhoto"> Use the card photo as contact picture by default</label>
+        <button id="btnReset">Restore default message</button>
+      </div>
+    </div>
+
+    <div class="pane" data-pane="sync" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div style="display:grid;gap:14px">
+        <div class="panel"><h3>Backup &amp; sync</h3>
+          <p class="hint" style="margin:0 0 10px">One file holds your contacts, activity and outbox. Import it into the Claude version (or another phone) and entries merge — the newest edit wins, nothing is duplicated.</p>
+          <label class="chk"><input type="checkbox" id="bkPhotos"> Include card photos (bigger file)</label>
+          <div class="acts" style="margin-top:8px"><button class="pri" id="btnExport">Save backup</button><button id="btnExportShare">Share backup…</button><button id="btnImport">Import backup or .vcf</button></div>
+          <input type="file" id="fImport" accept=".json,.vcf,.zip,application/json,text/vcard,text/x-vcard">
+          <div class="status" id="stB"></div>
+        </div>
+        <div class="panel"><h3>Export contacts</h3>
+          <p class="hint" style="margin:0 0 10px">All contacts in one .vcf adds them to your phone in one go; CSV opens in Excel or Google Sheets.</p>
+          <div class="acts"><button id="btnAllVcf">All contacts (.vcf)</button><button id="btnCsv">Spreadsheet (.csv)</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane" data-pane="install" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div style="display:grid;gap:14px">
+        <div class="panel"><h3 id="insTitle">Add to your home screen</h3>
+          <div id="insBody"></div>
+          <button class="pri" id="btnInstall" hidden style="margin-top:10px;width:100%">Install app</button>
+        </div>
+        <div class="panel"><h3>Offline status</h3><dl class="kv" id="offKv"></dl>
+          <div class="acts" style="margin-top:10px"><button id="btnPersist">Keep my data safe</button><button id="btnUpdate">Check for update</button></div>
+          <div class="status" id="stI"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane" data-pane="danger" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div class="danger">
+        <h3>Danger zone</h3>
+        <p class="tags" style="color:var(--ink)">These can't be undone. Save a backup first. Contacts already in your phone are not affected.</p>
+        <label>Type DELETE to unlock<input type="text" id="dz" autocomplete="off" autocapitalize="characters"></label>
+        <div class="acts"><button class="del" id="btnWipeC" disabled>Delete all contacts</button><button class="del" id="btnWipeA" disabled>Clear activity log</button><button class="del" id="btnWipeO" disabled>Empty outbox</button></div>
+        <div class="status" id="stD"></div>
+      </div>
+    </div>
+
+  </div></div>
+  <div></div>
+</section>
+</main>
+
+<nav class="tabs" id="tabs">
+  <button data-v="scan" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.4"/></svg>Scan</button>
+  <button data-v="contacts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.6-5.4 7-5.4s6.2 1.8 7 5.4"/></svg>Contacts<span class="badge" id="cCount" hidden></span></button>
+  <button data-v="outbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18v12H3z"/><path d="m3 7 9 6 9-6"/></svg>Outbox<span class="badge warn" id="oCount" hidden></span></button>
+  <button data-v="activity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>Activity</button>
+  <button data-v="more"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>More</button>
+</nav>
+<div class="toast" id="toast" hidden></div>
+
+<script src="qrcode.js"></script>
+<script src="qrcode_UTF8.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
