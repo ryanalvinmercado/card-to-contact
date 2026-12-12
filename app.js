@@ -1,82 +1,101 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Storage is full — save a backup and remove old photos.'); } }
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { toast('Phone storage is full — save a backup and discard old photos.'); } }
 };
 const el = (t, txt, cls) => { const n = document.createElement(t); if (txt != null) n.textContent = txt; if (cls) n.className = cls; return n; };
-const status = (id, msg, cls) => { const e = $(id); e.textContent = msg || ''; e.className = 'status ' + (cls || ''); };
-let toastT; function toast(m) { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3200); }
+const status = (id, msg, cls) => { const e = $(id); if (!e) return; e.textContent = msg || ''; e.className = 'status ' + (cls || ''); };
+let toastT; function toast(m) { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3500); }
+const DAY = 86400000;
+const startOfDay = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const fmtDate = t => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+const ago = t => { const d = Math.floor((startOfDay() - startOfDay(t)) / DAY); return d <= 0 ? 'today' : d === 1 ? 'yesterday' : d + ' days ago'; };
 
-/* ---------- photos in IndexedDB ---------- */
+/* ---------- IndexedDB: card photos + quick-snap queue ---------- */
 const idb = (() => {
   let p;
-  const open = () => p || (p = new Promise((res, rej) => { const r = indexedDB.open('ctc', 1); r.onupgradeneeded = () => r.result.createObjectStore('photos'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
-  const tx = (mode, fn) => open().then(db => new Promise((res, rej) => { const t = db.transaction('photos', mode); const r = fn(t.objectStore('photos')); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }));
-  return { get: k => tx('readonly', s => s.get(k)).catch(() => null), set: (k, v) => tx('readwrite', s => s.put(v, k)).catch(() => {}), del: k => tx('readwrite', s => s.delete(k)).catch(() => {}), clear: () => tx('readwrite', s => s.clear()).catch(() => {}) };
+  const open = () => p || (p = new Promise((res, rej) => { const r = indexedDB.open('ctc', 2); r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos'); if (!db.objectStoreNames.contains('snaps')) db.createObjectStore('snaps'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+  const tx = (st, mode, fn) => open().then(db => new Promise((res, rej) => { const t = db.transaction(st, mode); const r = fn(t.objectStore(st)); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }));
+  const api = st => ({ get: k => tx(st, 'readonly', s => s.get(k)).catch(() => null), set: (k, v) => tx(st, 'readwrite', s => s.put(v, k)).catch(() => {}), del: k => tx(st, 'readwrite', s => s.delete(k)).catch(() => {}), clear: () => tx(st, 'readwrite', s => s.clear()).catch(() => {}) });
+  return { photos: api('photos'), snaps: api('snaps') };
 })();
 
 /* ---------- fields & settings ---------- */
-const F = [['first','First name','text'],['last','Last name','text'],['title','Job title','text'],['company','Company / organization','text'],['mobile','Mobile','tel'],['phone','Office phone','tel'],['email','Email','email'],['website','Website','url'],['address','Address','text','w'],['notes','Notes (where you met, etc.)','text','w']];
-const M = [['first','First name'],['last','Last name'],['prefix','Name prefix'],['suffix','Name suffix'],['title','Title','w'],['company','Organization','w'],['mobile','Mobile'],['email','Email'],['website','Website','w'],['address','Address','w']];
-const MINE_DEF = { first:'', last:'', prefix:'', suffix:'', title:'', company:'', mobile:'', email:'', website:'', address:'' };
+const F = [['prefix','Title (Engr., Atty., Dr.)','text','h'],['first','First name','text'],['middle','Middle name / initial','text'],['last','Last name','text'],['suffix','Suffix (Jr., III, PhD)','text','h'],['title','Job title','text'],['company','Company / organization','text','w'],['mobile','Mobile','tel'],['phone','Office phone','tel'],['email','Email','email'],['website','Website','url'],['facebook','Facebook','text'],['linkedin','LinkedIn','text'],['address','Address','text','w'],['notes','Notes (what you talked about)','text','w']];
+const M = [['first','First name'],['last','Last name'],['prefix','Name prefix'],['suffix','Name suffix'],['title','Title','w'],['company','Organization','w'],['mobile','Mobile'],['email','Email'],['website','Website','w'],['facebook','Facebook','w'],['address','Address','w']];
+const MINE_DEF = Object.fromEntries(M.map(([k]) => [k, '']));
 const SUB_DEF = 'Great meeting you, {first} — my contact details';
 const BODY_DEF = `Hi {first},
 
-It was a pleasure meeting you. I've saved your contact details to my phone.
+It was a pleasure meeting you{event}. I've saved your contact details to my phone.
 
 I've attached my contact card (vCard) so you can save my details too — just open the attachment and tap "Add to contacts".
 
 Looking forward to staying in touch.
+{privacy}
 
 Best regards,
 {my_signature}`;
+const SMS_DEF = `Hi {first}! This is {my_name} — great meeting you{event}. I saved your number. Mine: {my_mobile}{my_email_sep}{my_email}. {privacy}`;
+const PRIV_DEF = 'I keep your details only for our professional follow-ups — just reply if you\'d like me to remove them.';
+const TAGS_DEF = ['Follow up', 'Investor', 'Partner', 'Customer', 'Mentor', 'Government', 'Academe', 'Media', 'Supplier', 'Wants demo'];
 
-const field = (pfx, k, l, t, w) => `<label class="${w || ''}">${l}<input type="${t || 'text'}" id="${pfx}${k}" autocomplete="off"></label>`;
+const field = (pfx, k, l, t, w) => `<label class="${w || ''}">${l}<input type="${t || 'text'}" id="${pfx}${k}" autocomplete="off"${t === 'tel' ? ' inputmode="tel"' : ''}></label>`;
 $('fields').innerHTML = F.map(([k, l, t, w]) => field('c_', k, l, t, w)).join('');
 $('mine').innerHTML = M.map(([k, l, w]) => field('m_', k, l, k === 'email' ? 'email' : 'text', w)).join('');
 const mine0 = Object.assign({}, MINE_DEF, store.get('ctc_mine', {}));
 M.forEach(([k]) => $('m_' + k).value = mine0[k] || '');
-$('tSub').value = store.get('ctc_sub', SUB_DEF);
-$('tBody').value = store.get('ctc_body', BODY_DEF);
+const TPL = [['tSub', 'ctc_sub', SUB_DEF], ['tBody', 'ctc_body2', BODY_DEF], ['tSms', 'ctc_sms', SMS_DEF], ['tPriv', 'ctc_priv', PRIV_DEF]];
+TPL.forEach(([id, k, d]) => { $(id).value = store.get(k, d); $(id).addEventListener('input', () => { store.set(k, $(id).value); mailEdited = smsEdited = false; refreshMsgs(); }); });
 [['defQueue', true], ['defPhoto', false], ['bkPhotos', false]].forEach(([id, d]) => { $(id).checked = store.get('ctc_' + id, d); $(id).addEventListener('change', () => store.set('ctc_' + id, $(id).checked)); });
 
+const blank = () => Object.fromEntries(F.map(([k]) => [k, '']));
 const getC = () => Object.fromEntries(F.map(([k]) => [k, $('c_' + k).value.trim()]));
 const getMine = () => Object.fromEntries(M.map(([k]) => [k, $('m_' + k).value.trim()]));
 const hasAny = c => c && (c.first || c.last || c.company || c.email || c.mobile || c.phone);
 const okMail = s => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s || '');
-const whoOf = c => [c.first, c.last].filter(Boolean).join(' ') || c.company || c.email || c.mobile || 'Contact';
+const whoOf = c => [c.first, c.middle, c.last].filter(Boolean).join(' ') || c.company || c.email || c.mobile || 'Contact';
 const initials = c => (((c.first || '')[0] || '') + ((c.last || '')[0] || '') || (whoOf(c)[0] || '?')).toUpperCase();
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const today = () => new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+const digits = s => String(s || '').replace(/\D/g, '');
+const intl = n => { let d = String(n || '').replace(/[^\d+]/g, ''); if (/^09\d{9}$/.test(d)) d = '+63' + d.slice(1); else if (/^639\d{9}$/.test(d)) d = '+' + d; return d; };
+const fbUrl = v => !v ? '' : /^https?:\/\//i.test(v) ? v : /facebook\.com|fb\.com|fb\.me/i.test(v) ? 'https://' + v.replace(/^\/+/, '') : 'https://facebook.com/' + v.replace(/^@/, '');
+const liUrl = v => !v ? '' : /^https?:\/\//i.test(v) ? v : /linkedin\.com/i.test(v) ? 'https://' + v.replace(/^\/+/, '') : 'https://www.linkedin.com/in/' + v.replace(/^@/, '');
+const fbHandle = v => { const m = String(v || '').match(/(?:facebook\.com|fb\.com|fb\.me)\/(?:profile\.php\?id=)?([\w.\-]+)/i); return m ? m[1] : String(v || '').replace(/^@/, '').trim(); };
 
 /* ---------- vCard ---------- */
 const esc = s => String(s || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
-function fold(line) { // RFC 6350: lines over 75 octets are folded
+function fold(line) {
   const enc = new TextEncoder(); if (enc.encode(line).length <= 75) return line;
   const out = []; let cur = '', n = 0;
   for (const ch of line) { const b = enc.encode(ch).length; if (n + b > (out.length ? 74 : 75)) { out.push(cur); cur = ''; n = 0; } cur += ch; n += b; }
   out.push(cur); return out.join('\r\n ');
 }
 function vcard(c, opts = {}) {
-  const fn = [c.prefix, c.first, c.last].filter(Boolean).join(' ') + (c.suffix ? ', ' + c.suffix : '');
-  const L = ['BEGIN:VCARD', 'VERSION:3.0', `N:${esc(c.last)};${esc(c.first)};;${esc(c.prefix)};${esc(c.suffix)}`, `FN:${esc(fn || c.company || 'Contact')}`];
+  const fn = [c.prefix, c.first, c.middle, c.last].filter(Boolean).join(' ') + (c.suffix ? ', ' + c.suffix : '');
+  const L = ['BEGIN:VCARD', 'VERSION:3.0', `N:${esc(c.last)};${esc(c.first)};${esc(c.middle)};${esc(c.prefix)};${esc(c.suffix)}`, `FN:${esc(fn || c.company || 'Contact')}`];
   if (c.company) L.push('ORG:' + esc(c.company));
   if (c.title) L.push('TITLE:' + esc(c.title));
   if (c.mobile) L.push('TEL;TYPE=CELL:' + c.mobile);
   if (c.phone) L.push('TEL;TYPE=WORK,VOICE:' + c.phone);
   if (c.email) L.push('EMAIL;TYPE=INTERNET:' + c.email);
   if (c.website) L.push('URL:' + c.website);
+  if (c.facebook) { L.push('URL;TYPE=Facebook:' + fbUrl(c.facebook)); L.push('X-SOCIALPROFILE;TYPE=facebook:' + fbUrl(c.facebook)); }
+  if (c.linkedin) { L.push('URL;TYPE=LinkedIn:' + liUrl(c.linkedin)); L.push('X-SOCIALPROFILE;TYPE=linkedin:' + liUrl(c.linkedin)); }
   if (c.address) L.push('ADR;TYPE=WORK:;;' + esc(c.address) + ';;;;');
-  const note = [c.notes, opts.note].filter(Boolean).join(' — ');
+  if (opts.tags && opts.tags.length) L.push('CATEGORIES:' + opts.tags.map(esc).join(','));
+  const note = [c.notes, opts.events && opts.events.length ? 'Met at: ' + opts.events.join(', ') : '', opts.note].filter(Boolean).join(' — ');
   if (note) L.push('NOTE:' + esc(note));
   if (opts.photo) { const b = String(opts.photo).split(',')[1]; if (b) L.push('PHOTO;ENCODING=b;TYPE=JPEG:' + b); }
   L.push('END:VCARD');
   return L.map(fold).join('\r\n') + '\r\n';
 }
+const vcOf = (e, photo) => vcard(e.c, { tags: e.tags, events: e.events, note: 'Added ' + new Date(e.created || Date.now()).toLocaleDateString(), photo });
 const fileName = (c, fb) => (([c.first, c.last].filter(Boolean).join(' ') || c.company || fb).replace(/[^\p{L}\p{N} _.-]/gu, '').trim().replace(/\s+/g, ' ') || fb) + '.vcf';
 const vcfBlob = t => new Blob([t], { type: 'text/vcard' });
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
@@ -107,35 +126,35 @@ const unesc = s => String(s || '').replace(/\\n/gi, '\n').replace(/\\([,;:\\])/g
 const splitU = (s, ch) => { const out = []; let cur = ''; for (let i = 0; i < s.length; i++) { if (s[i] === '\\' && i + 1 < s.length) { cur += s[i] + s[i + 1]; i++; } else if (s[i] === ch) { out.push(cur); cur = ''; } else cur += s[i]; } out.push(cur); return out; };
 function parseQR(t) {
   t = String(t).trim();
-  const c = { first:'', last:'', title:'', company:'', mobile:'', phone:'', email:'', website:'', address:'', notes:'' }, extra = [];
+  const c = blank(), extra = [], tags = [];
   let photo = '';
   if (/^BEGIN:VCARD/i.test(t)) {
     const lines = t.replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
-    let fn = '', pre = '';
+    let fn = '';
     for (const ln of lines) {
       const i = ln.indexOf(':'); if (i < 0) continue;
       const head = ln.slice(0, i), val = ln.slice(i + 1), key = head.split(';')[0].replace(/^item\d+\./i, '').toUpperCase(), params = head.toUpperCase();
-      if (key === 'N') { const p = splitU(val, ';').map(unesc); c.last = p[0] || ''; c.first = [p[1], p[2]].filter(Boolean).join(' '); pre = p[3] || ''; }
+      if (key === 'N') { const p = splitU(val, ';').map(unesc); c.last = p[0] || ''; c.first = p[1] || ''; c.middle = p[2] || ''; c.prefix = p[3] || ''; c.suffix = p[4] || ''; }
       else if (key === 'FN') fn = unesc(val);
       else if (key === 'ORG') c.company = splitU(val, ';').map(unesc).filter(Boolean).join(', ');
       else if (key === 'TITLE' || key === 'ROLE') { if (!c.title) c.title = unesc(val); }
       else if (key === 'TEL') { const v = unesc(val).replace(/^tel:/i, ''); if (/CELL|MOBILE|IPHONE/.test(params) && !c.mobile) c.mobile = v; else if (!c.mobile && !/WORK|VOICE|HOME|FAX/.test(params)) c.mobile = v; else if (!c.phone && !/FAX/.test(params)) c.phone = v; else if (!c.mobile) c.mobile = v; else extra.push((/FAX/.test(params) ? 'Fax ' : 'Tel ') + v); }
       else if (key === 'EMAIL') { const v = unesc(val); if (!c.email) c.email = v; else extra.push(v); }
-      else if (key === 'URL') { const v = unesc(val); if (!c.website) c.website = v; else extra.push(v); }
+      else if (key === 'URL' || key === 'X-SOCIALPROFILE') { const v = unesc(val); if (/facebook|fb\.com|fb\.me/i.test(v + params)) { if (!c.facebook) c.facebook = v; } else if (/linkedin/i.test(v + params)) { if (!c.linkedin) c.linkedin = v; } else if (!c.website) c.website = v; else extra.push(v); }
       else if (key === 'ADR') { if (!c.address) c.address = splitU(val, ';').map(unesc).filter(Boolean).join(', '); }
       else if (key === 'NOTE') extra.unshift(unesc(val));
+      else if (key === 'CATEGORIES') splitU(val, ',').map(unesc).filter(Boolean).forEach(x => tags.push(x));
       else if (key === 'PHOTO' && /ENCODING=B|BASE64/.test(params)) photo = 'data:image/jpeg;base64,' + val.trim();
     }
-    if (!c.first && !c.last && fn) { const p = fn.split(/\s+/); c.last = p.length > 1 ? p.pop() : ''; c.first = p.join(' '); }
-    if (pre) extra.unshift(pre);
+    if (!c.first && !c.last && fn) { const n = splitName(fn); Object.assign(c, Object.fromEntries(Object.entries(n).filter(([, v]) => v))); }
   } else if (/^MECARD:/i.test(t)) {
     for (const part of splitU(t.slice(7), ';')) {
       const i = part.indexOf(':'); if (i < 0) continue;
       const k = part.slice(0, i).toUpperCase(), v = unesc(part.slice(i + 1));
-      if (k === 'N') { const p = v.split(','); c.last = (p[0] || '').trim(); c.first = (p[1] || '').trim(); if (!c.first && p.length === 1) { const q = c.last.split(/\s+/); c.last = q.length > 1 ? q.pop() : ''; c.first = q.join(' '); } }
+      if (k === 'N') { const p = v.split(','); if (p.length > 1) { c.last = p[0].trim(); c.first = p[1].trim(); } else Object.assign(c, splitName(v)); }
       else if (k === 'TEL') { if (!c.mobile) c.mobile = v; else if (!c.phone) c.phone = v; else extra.push('Tel ' + v); }
       else if (k === 'EMAIL') { if (!c.email) c.email = v; else extra.push(v); }
-      else if (k === 'URL') c.website = v;
+      else if (k === 'URL') { if (/facebook|fb\.com/i.test(v)) c.facebook = v; else if (/linkedin/i.test(v)) c.linkedin = v; else c.website = v; }
       else if (k === 'ADR') c.address = v.replace(/,+/g, ', ');
       else if (k === 'ORG') c.company = v;
       else if (k === 'TITLE') c.title = v;
@@ -144,31 +163,56 @@ function parseQR(t) {
   } else return null;
   c.notes = extra.filter(Boolean).join(' — ');
   if (!hasAny(c)) return null;
-  if (photo) c._photo = photo;
-  return c;
+  return { c, tags, photo };
 }
 const parseVcfFile = text => (String(text).match(/BEGIN:VCARD[\s\S]*?END:VCARD/gi) || []).map(parseQR).filter(Boolean);
 
+/* ---------- Filipino-aware name splitting ---------- */
+const HON = /^((?:engr|eng|dr|dra|atty|arch|prof|mr|mrs|ms|miss|hon|rev|fr|sr|sis|capt|col|gen|maj|lt|sgt|dean|judge|mayor|gov|sen|rep|coun|kgd|brgy\.?\s*capt|ar|chef|pastor)\.?)\s+/i;
+const SUFFIX_TOK = /^(jr|sr|ii|iii|iv|v|phd|md|mba|cpa|rn|lpt|ree|ece|pece|ee|me|ce|ae|rmt|rph|dmd|edd|dba|mpa|ms|ma|msc|bsc|cfa|pmp)\.?$/i;
+const PARTICLE = /^(de|del|dela|delos|de\s?la|dos|van|von|da|di|la|las|los|san|santa|sta\.?|sto\.?|y)$/i;
+function splitName(raw) {
+  const n = { prefix: '', first: '', middle: '', last: '', suffix: '' };
+  let s = String(raw || '').replace(/\s+/g, ' ').trim();
+  const hp = []; let m; while ((m = s.match(HON))) { hp.push(m[1].replace(/^./, x => x.toUpperCase()).replace(/\.?$/, '.')); s = s.slice(m[0].length); }
+  n.prefix = hp.join(' ');
+  const parts = s.split(','); s = parts[0].trim(); const sx = parts.slice(1).map(x => x.trim()).filter(Boolean);
+  // "DELA CRUZ, MARIA" style: comma followed by a name, not credentials
+  if (sx.length === 1 && !sx[0].split(/\s+/).every(w => SUFFIX_TOK.test(w)) && /^[\p{L}.\s'-]+$/u.test(sx[0]) && sx[0].split(/\s+/).length <= 3) { const tmp = s; s = sx[0] + ' ' + tmp; sx.length = 0; n._lastFirst = tmp; }
+  const tc = w => (w === w.toUpperCase() && w.replace(/[^\p{L}]/gu, '').length > 2 && !/^(II|III|IV)$/.test(w)) ? w.charAt(0) + w.slice(1).toLowerCase() : w;
+  let w = s.split(' ').filter(Boolean).map(x => x.split('-').map(tc).join('-'));
+  const suf = []; while (w.length > 1 && SUFFIX_TOK.test(w[w.length - 1])) suf.unshift(w.pop());
+  n.suffix = [...suf, ...sx].join(', ').replace(/^(jr|sr)$/i, x => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase() + '.');
+  if (n._lastFirst) { const lw = n._lastFirst.split(' ').map(tc); n.last = lw.join(' '); w = w.slice(0, w.length - lw.length); }
+  if (!n.last) {
+    if (w.length === 1) { n.first = w[0]; return clean(n); }
+    let ls = w.length - 1; while (ls > 1 && PARTICLE.test(w[ls - 1])) ls--;
+    if (ls > 1 && /^(de|del|dela|san|sta\.?|sto\.?)$/i.test(w[ls - 1])) ls--;
+    n.last = w.slice(ls).join(' '); w = w.slice(0, ls);
+  }
+  const mi = w.findIndex((x, i) => i > 0 && /^\p{Lu}\.?$/u.test(x));
+  if (mi > 0) { n.middle = w[mi].replace(/^(\p{Lu})$/u, '$1.'); n.first = w.slice(0, mi).join(' '); }
+  else n.first = w.join(' ');
+  return clean(n);
+  function clean(o) { delete o._lastFirst; return o; }
+}
+
 /* ---------- on-device OCR (Tesseract) ---------- */
-let ocrWorker = null, ocrLoading = null;
-async function getOCR(onProg) {
+let ocrWorker = null, ocrLoading = null, ocrLog = null;
+async function getOCR() {
   if (ocrWorker) return ocrWorker;
   if (!ocrLoading) ocrLoading = (async () => {
     if (!window.Tesseract) await loadScript('tesseract.min.js');
-    const w = await Tesseract.createWorker('eng', 1, {
-      workerPath: new URL('worker.min.js', location.href).href,
-      corePath: new URL('.', location.href).href.replace(/\/$/, ''),
-      langPath: new URL('.', location.href).href.replace(/\/$/, ''),
-      gzip: true, workerBlobURL: false,
-      logger: m => ocrLog && ocrLog(m)
-    });
+    const base = new URL('.', location.href).href.replace(/\/$/, '');
+    const w = await Tesseract.createWorker('eng', 1, { workerPath: base + '/worker.min.js', corePath: base, langPath: base, gzip: true, workerBlobURL: false, logger: m => ocrLog && ocrLog(m) });
     await w.setParameters({ tessedit_pageseg_mode: '3', preserve_interword_spaces: '1' });
     ocrWorker = w; return w;
   })().catch(e => { ocrLoading = null; throw e; });
   return ocrLoading;
 }
-let ocrLog = null;
-function prepForOCR(bmp) { // greyscale + contrast stretch, long side ~1800px
+let ocrChain = Promise.resolve();
+const ocrLocked = fn => { const p = ocrChain.then(fn, fn); ocrChain = p.catch(() => {}); return p; };
+function prepForOCR(bmp) {
   const s = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), up = Math.max(bmp.width, bmp.height) < 900 ? 2 : 1;
   const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s * up); cv.height = Math.round(bmp.height * s * up);
   const ctx = cv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
@@ -180,55 +224,38 @@ function prepForOCR(bmp) { // greyscale + contrast stretch, long side ~1800px
 }
 
 /* ---------- business-card text → fields ---------- */
-const HON = /^(engr|eng|dr|atty|arch|prof|mr|mrs|ms|miss|hon|rev|fr|sr|sis|capt|col|gen|maj|lt|sgt|dra|dean|judge|mayor|gov|sen|rep)\.?\s+/i;
-const TITLE_RE = /\b(director|manager|engineer|officer|president|ceo|cto|coo|cfo|cio|cmo|founder|co-founder|head|lead|professor|dean|chair(man|person)?|consultant|specialist|analyst|coordinator|assistant|associate|partner|owner|proprietor|vp|vice|executive|supervisor|architect|developer|designer|administrator|representative|agent|chief|secretary|treasurer|mayor|councilor|councillor|attorney|lawyer|physician|nurse|teacher|faculty|instructor|lecturer|researcher|scientist|sales|marketing|advisor|adviser|principal|staff|intern|program|project|account|business development|operations|technician|accountant|auditor|broker|realtor|editor|writer|producer|photographer|chef|pastor|mentor|incubation|investor)\b/i;
-const ORG_RE = /\b(inc|incorporated|corp|corporation|co\.|company|ltd|llc|llp|university|universidad|college|school|academy|institute|foundation|bank|group|solutions|technologies|technology|tech|enterprises?|holdings|services|agency|department|dept|ministry|bureau|office of|government|hospital|clinic|medical|center|centre|association|society|council|cooperative|coop|ventures|labs?|studio|consulting|consultancy|partners|industries|international|global|systems|digital|media|marketing|trading|realty|properties|pharma|motors|resort|hotel|restaurant|cafe|store|shop|incubator|tbi|dost|deped|lgu|ngo|startup|network|federation|chamber|church|parish|diocese|archdiocese)\b/i;
-const ADDR_RE = /\b(st\.?|street|ave\.?|avenue|road|rd\.?|blvd|boulevard|hwy|highway|brgy\.?|barangay|bgy|purok|sitio|subd\.?|subdivision|village|vill\.?|phase|blk|block|lot|unit|suite|floor|flr|bldg\.?|building|tower|plaza|city|province|municipality|zone|district|metro|manila|cebu|davao|naga|legazpi|quezon|makati|taguig|pasig|camarines|albay|sorsogon|philippines|usa|singapore)\b|\b\d{4}\b(?!\s*-)/i;
+const TITLE_RE = /\b(director|manager|engineer|officer|president|ceo|cto|coo|cfo|cio|cmo|founder|co-founder|head|lead|professor|dean|chair(man|person)?|consultant|specialist|analyst|coordinator|assistant|associate|partner|owner|proprietor|vp|vice|executive|supervisor|architect|developer|designer|administrator|representative|agent|chief|secretary|treasurer|mayor|councilor|councillor|kagawad|attorney|lawyer|physician|nurse|teacher|faculty|instructor|lecturer|researcher|scientist|sales|marketing|advisor|adviser|principal|staff|intern|program|project|account|business development|operations|technician|accountant|auditor|broker|realtor|editor|writer|producer|photographer|chef|pastor|mentor|incubation|investor|superintendent|chief of staff|secretary general)\b/i;
+const ORG_RE = /\b(inc|incorporated|corp|corporation|co\.|company|ltd|llc|llp|opc|university|universidad|college|school|academy|institute|foundation|bank|group|solutions|technologies|technology|tech|enterprises?|holdings|services|agency|department|dept|ministry|bureau|office of|government|hospital|clinic|medical|center|centre|association|society|council|cooperative|coop|ventures|labs?|studio|consulting|consultancy|partners|industries|international|global|systems|digital|media|marketing|trading|realty|properties|pharma|motors|resort|hotel|restaurant|cafe|store|shop|incubator|tbi|dost|dti|deped|ched|dict|lgu|ngo|startup|network|federation|chamber|church|parish|diocese|archdiocese|province of|city of|municipality of|barangay)\b/i;
+const ADDR_RE = /\b(st\.?|street|ave\.?|avenue|road|rd\.?|blvd|boulevard|hwy|highway|brgy\.?|barangay|bgy|purok|sitio|subd\.?|subdivision|village|vill\.?|phase|blk|block|lot|unit|suite|floor|flr|bldg\.?|building|tower|plaza|province|municipality|zone|district|metro|manila|cebu|davao|naga|legazpi|iriga|sorsogon|quezon|makati|taguig|pasig|camarines|albay|catanduanes|masbate|philippines|usa|singapore)\b|\b\d{4}\b(?!\s*-)/i;
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9-]+(\.[A-Z0-9-]+)*\.[A-Z]{2,}/gi;
+const FB_RE = /(?:(?:https?:\/\/)?(?:www\.|m\.)?(?:facebook\.com|fb\.com|fb\.me)\/[\w.\-\/?=]+)|(?:\b(?:fb|facebook)\s*[:\-]\s*@?([\w.\-]{3,}))/i;
+const LI_RE = /(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/(?:in|company|pub)\/[\w\-%\/]+/i;
 const WEB_RE = /\b((https?:\/\/)?(www\.)?[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*\.(com|net|org|edu|gov|ph|io|co|ai|app|biz|info|me|tech|asia|dev|xyz|online|store|site|us|uk|sg|th|jp)(\.[a-z]{2})?(\/[^\s]*)?)\b/i;
 const PHONE_RE = /(\+?\(?\d[\d\s().\-\/]{6,}\d)/g;
-function normPH(n) {
-  let d = n.replace(/[^\d+]/g, '');
-  if (/^09\d{9}$/.test(d)) return '+63' + d.slice(1);
-  if (/^639\d{9}$/.test(d)) return '+' + d;
-  if (/^\+639\d{9}$/.test(d)) return d;
-  if (/^9\d{9}$/.test(d)) return '+63' + d;
-  return n.replace(/\s+/g, ' ').trim();
-}
+function normPH(n) { const d = n.replace(/[^\d+]/g, ''); if (/^09\d{9}$/.test(d)) return '+63' + d.slice(1); if (/^639\d{9}$/.test(d)) return '+' + d; if (/^\+639\d{9}$/.test(d)) return d; if (/^9\d{9}$/.test(d)) return '+63' + d; return n.replace(/\s+/g, ' ').trim(); }
 const isMobilePH = d => /^(\+?63|0)?9\d{9}$/.test(d.replace(/[^\d+]/g, ''));
 function cleanOCR(t) {
-  return String(t).replace(/[|]/g, 'l').replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
-    .replace(/\s*@\s*/g, '@').replace(/\(at\)|\[at\]/gi, '@')
+  return String(t).replace(/[|]/g, 'l').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s*@\s*/g, '@').replace(/\(at\)|\[at\]/gi, '@')
     .split(/\r?\n/).map(s => s.replace(/\s{2,}/g, ' ').replace(/^[^\p{L}\p{N}+(@]+|[^\p{L}\p{N}).]+$/gu, '').trim()).filter(s => s.length > 1);
 }
 function parseCardText(text) {
-  const lines = cleanOCR(text), used = new Set(), c = { first:'', last:'', title:'', company:'', mobile:'', phone:'', email:'', website:'', address:'', notes:'' }, extra = [];
-  const emails = [], phones = [];
+  const lines = cleanOCR(text), used = new Set(), c = blank(), extra = [], emails = [], phones = [];
   lines.forEach((ln, i) => {
-    const em = ln.match(EMAIL_RE); if (em) { em.forEach(e => emails.push(e.replace(/[.,;]+$/, ''))); used.add(i); }
-    let rest = ln.replace(EMAIL_RE, ' ');
+    let rest = ln;
+    const em = rest.match(EMAIL_RE); if (em) { em.forEach(e => emails.push(e.replace(/[.,;]+$/, ''))); used.add(i); rest = rest.replace(EMAIL_RE, ' '); }
+    const fb = rest.match(FB_RE); if (fb && !c.facebook) { c.facebook = fb[1] ? fb[1] : fb[0]; used.add(i); rest = rest.replace(fb[0], ' '); }
+    const li = rest.match(LI_RE); if (li && !c.linkedin) { c.linkedin = li[0]; used.add(i); rest = rest.replace(li[0], ' '); }
     const w = rest.match(WEB_RE); if (w && !c.website && !/@/.test(w[0])) { c.website = w[1].replace(/[.,;]+$/, ''); used.add(i); rest = rest.replace(w[0], ' '); }
     const ph = rest.match(PHONE_RE);
-    if (ph) ph.forEach(p => { const digits = p.replace(/\D/g, ''); if (digits.length < 7 || digits.length > 15) return; const lbl = rest.toLowerCase(); phones.push({ n: p, lbl, mob: isMobilePH(p) || /\b(mobile|mob|cell|cp|m)\b\s*[:.]?/.test(lbl), fax: /\bfax\b|\bf\s*[:.]/.test(lbl) }); used.add(i); });
+    if (ph) ph.forEach(p => { const dg = p.replace(/\D/g, ''); if (dg.length < 7 || dg.length > 15) return; const lbl = rest.toLowerCase(); phones.push({ n: p, mob: isMobilePH(p) || /\b(mobile|mob|cell|cp|m|viber|whatsapp)\b\s*[:.]?/.test(lbl), fax: /\bfax\b|\bf\s*[:.]/.test(lbl) }); used.add(i); });
   });
   if (emails[0]) c.email = emails[0]; emails.slice(1).forEach(e => extra.push(e));
   phones.forEach(p => { const n = normPH(p.n); if (p.fax) extra.push('Fax ' + n); else if (p.mob && !c.mobile) c.mobile = n; else if (!c.phone) c.phone = n; else if (!c.mobile) c.mobile = n; else extra.push('Tel ' + n); });
   const free = lines.map((l, i) => ({ l, i })).filter(x => !used.has(x.i));
-  // name: early line, 2–5 words, letters only, not a title/org/address line
-  const nameCand = free.filter(x => x.i < 8 && !/\d/.test(x.l) && !TITLE_RE.test(x.l) && !ORG_RE.test(x.l) && !ADDR_RE.test(x.l))
-    .map(x => { const words = x.l.replace(HON, '').split(/,/)[0].trim().split(/\s+/); const capsOk = words.every(w => /^[\p{Lu}][\p{L}'.-]*$/u.test(w) || /^[\p{Lu}]\.?$/u.test(w) || /^(de|del|dela|de la|dos|van|von|y|da|di)$/i.test(w)); return { ...x, words, score: (words.length >= 2 && words.length <= 5 ? 3 : 0) + (capsOk ? 3 : 0) - x.i * 0.4 + (x.l === x.l.toUpperCase() ? 0.5 : 0) }; })
+  const nameCand = free.filter(x => x.i < 9 && !/\d/.test(x.l) && !TITLE_RE.test(x.l.replace(HON, '')) && !ORG_RE.test(x.l) && !ADDR_RE.test(x.l))
+    .map(x => { const words = x.l.replace(HON, '').split(/,/)[0].trim().split(/\s+/); const capsOk = words.every(w => /^[\p{Lu}][\p{L}'.-]*$/u.test(w) || /^[\p{Lu}]\.?$/u.test(w) || PARTICLE.test(w)); return { ...x, score: (words.length >= 2 && words.length <= 6 ? 3 : 0) + (capsOk ? 3 : 0) + (HON.test(x.l) ? 2 : 0) + (/,\s*\S/.test(x.l) ? .5 : 0) - x.i * 0.4 }; })
     .filter(x => x.score > 2).sort((a, b) => b.score - a.score);
-  if (nameCand[0]) {
-    const x = nameCand[0]; used.add(x.i);
-    const hon = (x.l.match(HON) || [''])[0].trim(), parts = x.l.replace(HON, '').split(/,/), suffix = parts.slice(1).join(',').trim();
-    const tc = s => s === s.toUpperCase() && s.length > 2 ? s.charAt(0) + s.slice(1).toLowerCase() : s;
-    let words = parts[0].trim().split(/\s+/).map(w => w.split('-').map(tc).join('-'));
-    const particles = /^(de|del|dela|dos|van|von|da|di|la|delos|san|santa)$/i;
-    let lastStart = words.length - 1; while (lastStart > 1 && particles.test(words[lastStart - 1])) lastStart--;
-    c.first = words.slice(0, lastStart).join(' '); c.last = words.slice(lastStart).join(' ');
-    if (words.length === 1) { c.first = words[0]; c.last = ''; }
-    if (hon || suffix) extra.unshift([hon, suffix].filter(Boolean).join(' · '));
-  }
+  if (nameCand[0]) { used.add(nameCand[0].i); Object.assign(c, splitName(nameCand[0].l)); }
   const left = () => free.filter(x => !used.has(x.i));
   const t = left().find(x => TITLE_RE.test(x.l) && !ORG_RE.test(x.l)) || left().find(x => TITLE_RE.test(x.l));
   if (t) { c.title = t.l; used.add(t.i); }
@@ -241,22 +268,51 @@ function parseCardText(text) {
   return { c, lines };
 }
 
-/* ---------- data ---------- */
-let contacts = store.get('ctc_contacts', []), acts = store.get('ctc_acts', []), outbox = store.get('ctc_outbox', []);
-const saveC = () => { store.set('ctc_contacts', contacts); badges(); };
-const saveO = () => { store.set('ctc_outbox', outbox); badges(); };
-const KIND = { added:'Added', edited:'Edited', downloaded:'Saved .vcf', shared:'Shared', queued:'Queued email', emailed:'Card emailed', deleted:'Deleted', wiped:'All deleted', imported:'Imported', exported:'Backup saved' };
-function logAct(kind, e, note) { acts.unshift({ ts: Date.now(), kind, id: e ? e.id : null, who: e ? e.who : '', note: note || '' }); acts = acts.slice(0, 1000); store.set('ctc_acts', acts); }
-function mark(e, kind, note) { if (!e) return; if (!e.done.includes(kind)) e.done.push(kind); e.updated = Date.now(); saveC(); logAct(kind, e, note); }
-function badges() {
-  $('cCount').hidden = !contacts.length; $('cCount').textContent = contacts.length;
-  const n = outbox.filter(o => !o.sent).length; $('oCount').hidden = !n; $('oCount').textContent = n;
+/* ---------- one photo → contact details ---------- */
+function thumb(bmp, max = 640, q = .78) { const s = Math.min(1, max / Math.max(bmp.width, bmp.height)); const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height); return cv.toDataURL('image/jpeg', q); }
+async function toBitmap(blob) { try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) { return await createImageBitmap(blob); } }
+async function analyze(blob, onStage) {
+  const bmp = await toBitmap(blob);
+  try {
+    const photo = thumb(bmp);
+    let qrText = ''; try { qrText = await findQR(bmp); } catch (e) {}
+    if (qrText) { const q = parseQR(qrText); if (q) return { c: q.c, tags: q.tags, photo: q.photo || photo, lines: [], src: 'QR code' }; }
+    onStage && onStage('ocr', qrText);
+    const w = await getOCR();
+    const { data } = await ocrLocked(() => w.recognize(prepForOCR(bmp)));
+    const { c, lines } = parseCardText(data.text || '');
+    if (qrText) c.notes = [c.notes, 'QR: ' + qrText.slice(0, 300)].filter(Boolean).join(' — ');
+    return { c, tags: [], photo, lines, src: 'Photo (on-device)' };
+  } finally { bmp.close && bmp.close(); }
 }
-badges();
+async function shrinkBlob(file, max = 1800) { const bmp = await toBitmap(file); const s = Math.min(1, max / Math.max(bmp.width, bmp.height)); const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height); bmp.close && bmp.close(); return await new Promise(r => cv.toBlob(r, 'image/jpeg', .9)); }
+
+/* ---------- data ---------- */
+let contacts = store.get('ctc_contacts', []), acts = store.get('ctc_acts', []), outbox = store.get('ctc_outbox', []), snaps = store.get('ctc_snaps', []);
+contacts.forEach(e => { e.c = Object.assign(blank(), e.c); if (!Array.isArray(e.tags)) e.tags = []; if (!Array.isArray(e.events)) e.events = e.event ? [e.event] : []; delete e.event; if (!Array.isArray(e.done)) e.done = []; });
+let curEvent = store.get('ctc_event', '');
+let lastBackup = store.get('ctc_lastBackup', 0), changedSince = store.get('ctc_changed', 0);
+const saveC = () => { store.set('ctc_contacts', contacts); changedSince = Date.now(); store.set('ctc_changed', changedSince); badges(); };
+const saveO = () => { store.set('ctc_outbox', outbox); badges(); };
+const saveS = () => { store.set('ctc_snaps', snaps); badges(); queueUI(); };
+const KIND = { added:'Added', edited:'Edited', merged:'Merged', downloaded:'Saved to phone', shared:'Shared', queued:'Queued email', emailed:'Card emailed', texted:'Texted', viber:'Viber', whatsapp:'WhatsApp', messenger:'Messenger', followup:'Follow-up set', followdone:'Followed up', snapped:'Photos taken', deleted:'Deleted', wiped:'All deleted', imported:'Imported', exported:'Backup saved' };
+function logAct(kind, e, note) { acts.unshift({ ts: Date.now(), kind, id: e ? e.id : null, who: e ? e.who : '', note: note || '' }); acts = acts.slice(0, 1500); store.set('ctc_acts', acts); }
+function mark(e, kind, note) { if (!e) return; if (!e.done.includes(kind)) e.done.push(kind); e.updated = Date.now(); saveC(); logAct(kind, e, note); }
+const isDue = e => e.followUp && !e.followDone && e.followUp <= startOfDay() + DAY - 1;
+const backupDue = () => contacts.length >= 3 && changedSince > lastBackup && (Date.now() - (lastBackup || 0) > 7 * DAY);
+function badges() {
+  $('cCount').hidden = !contacts.length; const due = contacts.filter(isDue).length;
+  $('cCount').textContent = due ? due + '!' : contacts.length; $('cCount').classList.toggle('warn', !!due);
+  const n = outbox.filter(o => !o.sent).length; $('oCount').hidden = !n; $('oCount').textContent = n;
+  const s = snaps.length; $('sCount').hidden = !s; $('sCount').textContent = s;
+  $('mDot').hidden = !backupDue();
+  $('bkState').textContent = lastBackup ? 'Last backup ' + ago(lastBackup) : contacts.length ? 'No backup yet' : 'Export, import, sync with Claude';
+  $('bkState').className = backupDue() ? 'warnT' : '';
+}
 
 /* ---------- online / offline ---------- */
 function netUI() { const on = navigator.onLine; $('net').textContent = on ? 'Online' : 'Offline'; $('net').classList.toggle('off', !on); if (view === 'outbox') renderOutbox(); if (step === 4) $('offNote').hidden = on; }
-addEventListener('online', () => { netUI(); const n = outbox.filter(o => !o.sent).length; if (n) toast(`Back online — ${n} email${n > 1 ? 's' : ''} waiting in Outbox.`); });
+addEventListener('online', () => { netUI(); const n = outbox.filter(o => !o.sent).length; if (n) toast(`Back online — ${n} email${n > 1 ? 's' : ''} waiting in Outbox.`); else if (backupDue()) toast('You\'re online — a good time to back up (More → Backup & sync).'); });
 addEventListener('offline', netUI);
 
 /* ---------- tabs ---------- */
@@ -269,11 +325,32 @@ function show(v) {
   if (v === 'outbox') renderOutbox();
   if (v === 'activity') renderActs();
   if (v === 'more') morePane(null);
+  if (v === 'scan') { queueUI(); evUI(); }
 }
 $('tabs').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) show(b.dataset.v); });
 
+/* ---------- event ---------- */
+const allEvents = () => [...new Set([curEvent, ...contacts.flatMap(e => e.events)].filter(Boolean))];
+function evUI() {
+  $('evName').textContent = curEvent || 'none'; $('btnEv').textContent = curEvent ? 'Change' : 'Set event';
+  const dl = $('evList'); dl.textContent = ''; allEvents().forEach(v => { const o = el('option'); o.value = v; dl.append(o); });
+}
+$('btnEv').addEventListener('click', () => { $('evEdit').hidden = !$('evEdit').hidden; $('evIn').value = curEvent; if (!$('evEdit').hidden) $('evIn').focus(); });
+$('evSave').addEventListener('click', () => { curEvent = $('evIn').value.trim(); store.set('ctc_event', curEvent); $('evEdit').hidden = true; evUI(); if (!curId) $('cEvent').value = curEvent; toast(curEvent ? 'New contacts will be tagged "' + curEvent + '".' : 'No event set.'); });
+$('evClear').addEventListener('click', () => { curEvent = ''; store.set('ctc_event', ''); $('evEdit').hidden = true; evUI(); if (!curId) $('cEvent').value = ''; });
+
+/* ---------- tags ---------- */
+let curTags = [];
+const allTags = () => [...new Set([...TAGS_DEF, ...store.get('ctc_tags', []), ...contacts.flatMap(e => e.tags)])];
+function tagUI() {
+  const box = $('tagChips'); box.textContent = '';
+  [...new Set([...allTags(), ...curTags])].forEach(t => { const b = el('button', t); b.setAttribute('aria-pressed', curTags.includes(t)); b.addEventListener('click', () => { curTags = curTags.includes(t) ? curTags.filter(x => x !== t) : [...curTags, t]; tagUI(); }); box.append(b); });
+}
+$('tagAdd').addEventListener('click', () => { const t = $('tagNew').value.trim(); if (!t) return; store.set('ctc_tags', [...new Set([...store.get('ctc_tags', []), t])]); if (!curTags.includes(t)) curTags.push(t); $('tagNew').value = ''; tagUI(); });
+$('tagNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('tagAdd').click(); } });
+
 /* ---------- wizard ---------- */
-let step = 1, curId = null, src = 'Typed in', curPhoto = null, mailEdited = false, ocrLines = [];
+let step = 1, curId = null, src = 'Typed in', curPhoto = null, mailEdited = false, smsEdited = false, ocrLines = [], curSnap = null, fuDays = 0, dupOf = null, dupDecided = false;
 const cur = () => contacts.find(x => x.id === curId);
 const FOOT = { 1: ['', 'Type it in instead'], 2: ['Back', 'Save & continue'], 3: ['Back', 'Save contact'], 4: ['Back', 'Done — next contact'] };
 function go(n) {
@@ -281,24 +358,44 @@ function go(n) {
   document.querySelectorAll('.step').forEach(s => s.hidden = +s.dataset.step !== n);
   [...$('steps').children].forEach(b => { const s = +b.dataset.s; b.setAttribute('aria-current', s === n ? 'step' : 'false'); b.classList.toggle('done', s < n); });
   $('back').hidden = n === 1; $('back').textContent = FOOT[n][0];
-  $('next').textContent = n === 1 && hasAny(getC()) ? 'Next' : FOOT[n][1];
-  if (n === 3) { renderSum(); $('optPhoto').disabled = !curPhoto; if (!curPhoto) $('optPhoto').checked = false; }
-  if (n === 4) { refreshMail(); $('offNote').hidden = navigator.onLine; }
+  $('next').textContent = n === 1 && hasAny(getC()) ? 'Next' : n === 4 && snaps.length ? `Next card (${snaps.length} left)` : FOOT[n][1];
+  if (n === 2) tagUI();
+  if (n === 3) { renderSum(); $('optPhoto').disabled = !curPhoto; if (!curPhoto) $('optPhoto').checked = false; fuSegUI(); }
+  if (n === 4) { refreshMsgs(); $('offNote').hidden = navigator.onLine; chanUI(); }
   $('wizScroll').scrollTop = 0;
 }
 $('steps').addEventListener('click', e => { const b = e.target.closest('button[data-s]'); if (!b) return; const s = +b.dataset.s; if (s > 2 && step <= 2 && !commit()) return go(2); go(s); });
 $('back').addEventListener('click', () => go(Math.max(1, step - 1)));
-$('next').addEventListener('click', () => { if (step === 1) return go(2); if (step === 2) { if (commit()) go(3); return; } if (step === 3) return doSave(); resetWizard(); });
+$('next').addEventListener('click', () => { if (step === 1) return go(2); if (step === 2) { if (commit()) go(3); return; } if (step === 3) return doSave(); if (snaps.length) { resetWizard(true); reviewNext(); } else resetWizard(); });
+
+function findDup(c, selfId) {
+  const em = (c.email || '').toLowerCase(), mob = digits(intl(c.mobile)).slice(-10), nm = [c.first, c.last].join(' ').toLowerCase().trim();
+  return contacts.find(e => e.id !== selfId && ((em && (e.c.email || '').toLowerCase() === em) || (mob.length >= 10 && digits(intl(e.c.mobile)).slice(-10) === mob) || (nm.length > 3 && c.last && [e.c.first, e.c.last].join(' ').toLowerCase().trim() === nm)));
+}
 function commit() {
   const c = getC();
   if (!hasAny(c)) { status('st2', 'Add at least a name, company, email or number first.', 'bad'); return false; }
-  let e = cur(); const now = Date.now();
-  if (!e) { e = { id: newId(), c, who: whoOf(c), done: [], src, created: now, updated: now, photo: !!curPhoto }; contacts.unshift(e); curId = e.id; if (curPhoto) idb.set(e.id, curPhoto); saveC(); logAct('added', e, src); }
-  else { const ch = JSON.stringify(e.c) !== JSON.stringify(c); e.c = c; e.who = whoOf(c); e.updated = now; if (curPhoto && !e.photo) { e.photo = true; idb.set(e.id, curPhoto); } saveC(); if (ch) logAct('edited', e); }
-  setEditing(null); status('st2', ''); return true;
+  const ev = $('cEvent').value.trim(); let e = cur(); const now = Date.now();
+  if (!e && !dupDecided) { const d = findDup(c); if (d) { dupOf = d; $('dupTxt').textContent = `${d.who}${d.c.company ? ' (' + d.c.company + ')' : ''} is already in your contacts${d.events.length ? ' — met at ' + d.events.join(', ') : ''}. Same person?`; $('dup').hidden = false; go(2); return false; } }
+  if (!e) { e = { id: newId(), c, who: whoOf(c), done: [], src, created: now, updated: now, photo: !!curPhoto, tags: [...curTags], events: ev ? [ev] : [], followUp: null, followDone: false }; contacts.unshift(e); curId = e.id; if (curPhoto) idb.photos.set(e.id, curPhoto); saveC(); logAct('added', e, [src, ev].filter(Boolean).join(' · ')); }
+  else { const ch = JSON.stringify(e.c) !== JSON.stringify(c) || JSON.stringify(e.tags) !== JSON.stringify(curTags) || (ev && !e.events.includes(ev)); e.c = c; e.who = whoOf(c); e.tags = [...curTags]; if (ev && !e.events.includes(ev)) e.events.push(ev); e.updated = now; if (curPhoto && !e.photo) { e.photo = true; idb.photos.set(e.id, curPhoto); } saveC(); if (ch) logAct('edited', e); }
+  if (curSnap) { idb.snaps.del(curSnap.id); snaps = snaps.filter(s => s.id !== curSnap.id); curSnap = null; saveS(); $('snapBar').hidden = true; }
+  $('dup').hidden = true; setEditing(null); status('st2', ''); return true;
 }
+$('btnKeepBoth').addEventListener('click', () => { dupDecided = true; $('dup').hidden = true; if (commit()) go(3); });
+$('btnMerge').addEventListener('click', () => {
+  const d = dupOf, c = getC(), ev = $('cEvent').value.trim(); if (!d) return;
+  const old = Object.assign({}, d.c), moved = [];
+  F.forEach(([k]) => { if (!c[k]) return; if (!d.c[k]) d.c[k] = c[k]; else if (k === 'notes') { if (!d.c.notes.includes(c.notes)) d.c.notes += ' — ' + c.notes; } else if (d.c[k] !== c[k] && ['title', 'company', 'mobile', 'phone', 'email', 'address'].includes(k)) { moved.push(`Previous ${k}: ${old[k]}`); d.c[k] = c[k]; } });
+  if (moved.length) d.c.notes = [d.c.notes, moved.join('; ')].filter(Boolean).join(' — ');
+  d.tags = [...new Set([...d.tags, ...curTags])]; if (ev && !d.events.includes(ev)) d.events.push(ev);
+  d.who = whoOf(d.c); d.updated = Date.now(); if (curPhoto && !d.photo) { d.photo = true; idb.photos.set(d.id, curPhoto); }
+  saveC(); logAct('merged', d, ev); curId = d.id; dupOf = null; $('dup').hidden = true;
+  if (curSnap) { idb.snaps.del(curSnap.id); snaps = snaps.filter(s => s.id !== curSnap.id); curSnap = null; saveS(); $('snapBar').hidden = true; }
+  fillForm(d.c); curTags = [...d.tags]; toast('Merged into ' + d.who + '.'); go(3);
+});
 function setEditing(e) { $('editing').hidden = !e; if (e) $('editTxt').textContent = 'Editing: ' + e.who; }
-function fillForm(c) { F.forEach(([k]) => $('c_' + k).value = (c && c[k]) || ''); mailEdited = false; delete $('mTo').dataset.touched; refreshMail(true); }
+function fillForm(c, e) { F.forEach(([k]) => $('c_' + k).value = (c && c[k]) || ''); curTags = e ? [...e.tags] : []; $('cEvent').value = e ? (e.events[e.events.length - 1] || '') : curEvent; mailEdited = smsEdited = false; delete $('mTo').dataset.touched; refreshMsgs(true); }
 function setOCR(lines) {
   ocrLines = lines || []; $('ocrBox').hidden = !ocrLines.length; $('assign').hidden = true;
   const box = $('ocrChips'); box.textContent = '';
@@ -313,228 +410,333 @@ function pickChip(i, b) {
   [['name', 'Full name'], ...F.map(([k, l]) => [k, l.split(' (')[0]])].forEach(([k, l]) => {
     const btn = el('button', l); btn.addEventListener('click', () => {
       const v = ocrLines[chipSel];
-      if (k === 'name') { const w = v.replace(HON, '').split(',')[0].trim().split(/\s+/); $('c_last').value = w.length > 1 ? w.pop() : ''; $('c_first').value = w.join(' '); }
+      if (k === 'name') { const n = splitName(v); ['prefix', 'first', 'middle', 'last', 'suffix'].forEach(f => $('c_' + f).value = n[f] || ''); }
       else if (k === 'notes') $('c_notes').value = [$('c_notes').value, v].filter(Boolean).join(' — ');
       else if (k === 'address' && $('c_address').value) $('c_address').value += ', ' + v;
       else $('c_' + k).value = (k === 'mobile' || k === 'phone') ? normPH(v.replace(/^[^\d+]+/, '')) : k === 'email' ? (v.match(EMAIL_RE) || [v])[0] : v;
-      refreshMail(); chipSel = null; a.hidden = true; [...$('ocrChips').children].forEach(x => x.setAttribute('aria-pressed', 'false'));
+      refreshMsgs(); chipSel = null; a.hidden = true; [...$('ocrChips').children].forEach(x => x.setAttribute('aria-pressed', 'false'));
     }); a.append(btn);
   });
 }
-function resetWizard() {
-  fillForm(null); curId = null; src = 'Typed in'; curPhoto = null; setEditing(null); setOCR([]);
-  const pv = $('prev'); pv.removeAttribute('src'); pv.hidden = true; $('capEmpty').hidden = false; $('prog').hidden = true;
-  $('optPhoto').checked = $('defPhoto').checked; $('optQueue').checked = $('defQueue').checked;
+function resetWizard(keepPhoto) {
+  fillForm(null); curId = null; src = 'Typed in'; curPhoto = null; curSnap = null; dupOf = null; dupDecided = false; fuDays = 0; setEditing(null); setOCR([]);
+  $('dup').hidden = true; $('snapBar').hidden = true;
+  if (!keepPhoto) { const pv = $('prev'); pv.removeAttribute('src'); pv.hidden = true; $('capEmpty').hidden = false; }
+  $('prog').hidden = true; $('optPhoto').checked = $('defPhoto').checked; $('optQueue').checked = $('defQueue').checked;
   ['st1', 'st2', 'st3', 'st4'].forEach(id => status(id, '')); go(1);
 }
 $('btnCancelEdit').addEventListener('click', () => { resetWizard(); show('contacts'); });
-F.forEach(([k]) => $('c_' + k).addEventListener('input', () => { refreshMail(); if (step === 1) go(1); }));
-async function avatarInto(box, e, c) { box.textContent = initials(c); if (e && e.photo) { const p = await idb.get(e.id); if (p) { const i = el('img'); i.src = p; i.alt = ''; box.textContent = ''; box.append(i); } } }
+F.forEach(([k]) => $('c_' + k).addEventListener('input', () => { refreshMsgs(); if (step === 1) go(1); if (!$('dup').hidden) { $('dup').hidden = true; dupDecided = false; } }));
+async function avatarInto(box, e, c) { box.textContent = initials(c); if (e && e.photo) { const p = await idb.photos.get(e.id); if (p) { const i = el('img'); i.src = p; i.alt = ''; box.textContent = ''; box.append(i); } } }
 function renderSum() {
   const c = getC(), box = $('sum3'); box.textContent = '';
   const av = el('div', initials(c), 'av'); if (curPhoto) { av.textContent = ''; const i = el('img'); i.src = curPhoto; i.alt = ''; av.append(i); }
-  const t = el('div'); t.append(el('b', whoOf(c)), el('span', [c.title, c.company].filter(Boolean).join(' · ') || c.email || c.mobile || ''));
+  const t = el('div'), e = cur(); t.append(el('b', whoOf(c)), el('span', [[c.title, c.company].filter(Boolean).join(' · ') || c.email || c.mobile || '', e && e.events.length ? '@ ' + e.events.join(', ') : '', e && e.tags.length ? e.tags.join(', ') : ''].filter(Boolean).join(' — ')));
   box.append(av, t);
 }
 
-/* ---------- capture ---------- */
+/* ---------- capture: single + quick-snap ---------- */
+$('quick').checked = store.get('ctc_quick', false);
+function quickUI() { const q = $('quick').checked; $('capTitle').textContent = q ? 'Quick-snap' : 'Capture the card'; $('capSub').textContent = q ? 'Snap card after card — review them later, even on the way home. Works offline.' : 'Business card, contact QR code, name tag or email signature. Works offline.'; $('capHint').textContent = q ? 'Tap to snap the next card' : 'Tap to take a photo'; $('btnCam').textContent = q ? 'Snap next card' : 'Take photo'; }
+$('quick').addEventListener('change', () => { store.set('ctc_quick', $('quick').checked); quickUI(); });
+quickUI();
 $('btnCam').addEventListener('click', () => $('fCam').click());
 $('btnUp').addEventListener('click', () => $('fUp').click());
 $('cap').addEventListener('click', () => $('fCam').click());
 $('cap').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('fCam').click(); } });
-['fCam', 'fUp'].forEach(id => $(id).addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) handle(f); }));
+['fCam', 'fUp'].forEach(id => $(id).addEventListener('change', e => { const fs = [...e.target.files]; e.target.value = ''; if (!fs.length) return; if ($('quick').checked || fs.length > 1) fs.forEach(addSnap); else handle(fs[0]); }));
 $('cap').addEventListener('dragover', e => e.preventDefault());
-$('cap').addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].find(x => x.type.startsWith('image/')); if (f) handle(f); });
+$('cap').addEventListener('drop', e => { e.preventDefault(); const fs = [...e.dataTransfer.files].filter(x => x.type.startsWith('image/')); if (fs.length > 1 || $('quick').checked) fs.forEach(addSnap); else if (fs[0]) handle(fs[0]); });
 
-function thumb(bmp, max = 640, q = .78) { const s = Math.min(1, max / Math.max(bmp.width, bmp.height)); const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height); return cv.toDataURL('image/jpeg', q); }
+let snapSession = 0;
+async function addSnap(file) {
+  try {
+    const blob = await shrinkBlob(file), id = newId();
+    await idb.snaps.set(id, blob);
+    snaps.push({ id, ts: Date.now(), event: curEvent, status: 'new' }); saveS();
+    snapSession++; const pv = $('prev'); pv.src = URL.createObjectURL(blob); pv.hidden = false; $('capEmpty').hidden = true;
+    $('snapCount').hidden = false; $('snapCount').textContent = snapSession + ' snapped';
+    status('st1', `Saved. ${snaps.length} card${snaps.length > 1 ? 's' : ''} waiting for review — snap the next one.`, 'ok');
+    if (snapSession === 1) logAct('snapped', null, curEvent);
+    processQueue();
+  } catch (e) { status('st1', 'Couldn\'t keep that photo (' + (e.message || e) + ').', 'bad'); }
+}
+function queueUI() {
+  const n = snaps.length, ready = snaps.filter(s => s.status === 'read').length;
+  $('queueBar').hidden = !n || step !== 1;
+  $('queueTxt').textContent = `${n} card photo${n > 1 ? 's' : ''} to review${ready < n ? ` (${ready} read so far)` : ''}.`;
+}
+let qRunning = false;
+async function processQueue() {
+  if (qRunning) return; qRunning = true;
+  try {
+    for (;;) {
+      const s = snaps.find(x => x.status === 'new'); if (!s) break;
+      const blob = await idb.snaps.get(s.id); if (!blob) { snaps = snaps.filter(x => x !== s); saveS(); continue; }
+      try { const r = await analyze(blob); s.result = { c: r.c, tags: r.tags, lines: r.lines, src: r.src, photo: r.photo }; s.status = 'read'; }
+      catch (e) { s.status = 'failed'; s.err = String(e.message || e); }
+      saveS();
+    }
+  } finally { qRunning = false; }
+}
+$('btnReviewQ').addEventListener('click', reviewNext);
+async function reviewNext() {
+  const s = snaps[0]; if (!s) { resetWizard(); return; }
+  resetWizard(true); curSnap = s;
+  const blob = await idb.snaps.get(s.id);
+  if (blob) { const pv = $('prev'); pv.src = URL.createObjectURL(blob); pv.hidden = false; $('capEmpty').hidden = true; }
+  $('snapBar').hidden = false; $('snapTxt').textContent = `Reviewing photo 1 of ${snaps.length}${s.event ? ' · ' + s.event : ''}`;
+  if (s.status !== 'read' && blob) {
+    go(1); status('st1', 'Reading this card…'); $('prog').hidden = false; $('progBar').style.width = '30%';
+    try { const r = await analyze(blob); s.result = { c: r.c, tags: r.tags, lines: r.lines, src: r.src, photo: r.photo }; s.status = 'read'; saveS(); }
+    catch (e) { status('st1', 'Couldn\'t read it — type the details.', 'bad'); }
+    $('prog').hidden = true;
+  }
+  const r = s.result || { c: blank(), tags: [], lines: [], src: 'Typed in', photo: null };
+  fillForm(r.c); curTags = [...(r.tags || [])]; $('cEvent').value = s.event || curEvent; curPhoto = r.photo; src = r.src; setOCR(r.lines);
+  $('snapBar').hidden = false; status('st2', hasAny(r.c) ? 'Check the details, then Save & continue.' : 'Couldn\'t read much — fill in what you need or tap lines under Scanned text.', hasAny(r.c) ? 'ok' : 'bad');
+  go(2);
+}
+$('btnSkipSnap').addEventListener('click', () => { if (!curSnap) return; idb.snaps.del(curSnap.id); snaps = snaps.filter(s => s.id !== curSnap.id); curSnap = null; saveS(); toast('Photo discarded.'); if (snaps.length) reviewNext(); else resetWizard(); });
+
 let busy = false;
 async function handle(file) {
   if (busy) return; busy = true;
-  curId = null; setEditing(null); setOCR([]);
-  const pv = $('prev'); pv.src = URL.createObjectURL(file); pv.hidden = false; $('capEmpty').hidden = true;
+  curId = null; curSnap = null; setEditing(null); setOCR([]); dupDecided = false;
+  const pv = $('prev'); pv.src = URL.createObjectURL(file); pv.hidden = false; $('capEmpty').hidden = true; $('snapCount').hidden = true;
   status('st1', 'Checking for a QR code…');
-  let bmp;
-  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { try { bmp = await createImageBitmap(file); } catch (e2) { status('st1', 'That file could not be opened as a picture.', 'bad'); busy = false; return; } }
-  curPhoto = thumb(bmp);
   try {
-    let qrText = ''; try { qrText = await findQR(bmp); } catch (e) {}
-    if (qrText) { const q = parseQR(qrText); if (q) { if (q._photo) { curPhoto = q._photo; delete q._photo; } fillForm(q); src = 'QR code'; status('st1', 'Read from the QR code.', 'ok'); status('st2', 'Read from the QR code — check the details.', 'ok'); go(2); return; } }
-    status('st1', qrText ? 'The QR code isn\'t a contact — reading the card text…' : 'Reading the card text on your phone…');
     $('prog').hidden = false; $('progBar').style.width = '3%';
     ocrLog = m => { if (m.status === 'recognizing text') $('progBar').style.width = Math.round(25 + m.progress * 75) + '%'; else if (/loading|initializ/.test(m.status)) { $('progBar').style.width = Math.round(3 + (m.progress || 0) * 20) + '%'; status('st1', 'Getting the text reader ready (first time takes a little longer)…'); } };
-    const w = await getOCR();
-    status('st1', 'Reading the card text…');
-    const { data } = await w.recognize(prepForOCR(bmp));
+    const r = await analyze(file, (stage, qr) => status('st1', qr ? 'The QR code isn\'t a contact — reading the card text…' : 'Reading the card text on your phone…'));
     $('progBar').style.width = '100%';
-    const { c, lines } = parseCardText(data.text || '');
-    if (qrText) c.notes = [c.notes, 'QR: ' + qrText.slice(0, 300)].filter(Boolean).join(' — ');
-    setOCR(lines);
-    if (!lines.length) { status('st1', 'No text found — try a closer, sharper photo in good light, or type it in.', 'bad'); return; }
-    fillForm(c); src = 'Photo (on-device)';
-    const got = F.filter(([k]) => c[k]).length;
-    status('st1', ''); status('st2', `Found ${got} detail${got === 1 ? '' : 's'} — check them. Missing something? Tap it under "Scanned text".`, 'ok');
-    $('ocrBox').open = got < 4; go(2);
-  } catch (e) {
-    status('st1', 'Couldn\'t read the card (' + (e && e.message || e) + '). Try another photo or type it in.', 'bad');
-  } finally { busy = false; $('prog').hidden = true; bmp && bmp.close && bmp.close(); }
+    if (r.src !== 'QR code' && !r.lines.length) { status('st1', 'No text found — try a closer, sharper photo in good light, or type it in.', 'bad'); return; }
+    fillForm(r.c); curTags = [...(r.tags || [])]; curPhoto = r.photo; src = r.src; setOCR(r.lines);
+    const got = F.filter(([k]) => r.c[k]).length;
+    status('st1', ''); status('st2', r.src === 'QR code' ? 'Read from the QR code — check the details.' : `Found ${got} detail${got === 1 ? '' : 's'} — check them. Missing something? Tap it under "Scanned text".`, 'ok');
+    $('ocrBox').open = r.src !== 'QR code' && got < 5; go(2);
+  } catch (e) { status('st1', 'Couldn\'t read the card (' + (e && e.message || e) + '). Try another photo or type it in.', 'bad'); }
+  finally { busy = false; $('prog').hidden = true; ocrLog = null; }
 }
 
-/* ---------- save ---------- */
-async function photoFor(e) { return e && e.photo ? await idb.get(e.id) : null; }
+/* ---------- save (step 3) ---------- */
+function fuSegUI() { const e = cur(); [...$('fuSeg').children].forEach(b => b.setAttribute('aria-pressed', +b.dataset.d === fuDays)); }
+$('fuSeg').addEventListener('click', ev => { const b = ev.target.closest('button[data-d]'); if (!b) return; fuDays = +b.dataset.d; fuSegUI(); });
+function applyFollowUp(e) { if (!e) return; if (fuDays) { e.followUp = startOfDay() + fuDays * DAY + 9 * 3600000; e.followDone = false; saveC(); logAct('followup', e, fmtDate(e.followUp)); } }
+async function photoFor(e) { return e && e.photo ? await idb.photos.get(e.id) : null; }
 async function doSave() {
   if (!commit()) return go(2);
-  const e = cur(), c = e.c, photo = $('optPhoto').checked ? (curPhoto || await photoFor(e)) : null;
-  download(vcfBlob(vcard(c, { note: 'Added ' + today(), photo })), fileName(c, 'Contact'));
-  mark(e, 'downloaded');
-  status('st3', `Saved ${fileName(c, 'Contact')} — tap the download, then Add to contacts.`, 'ok');
-  if ($('optQueue').checked && okMail(c.email)) queueFor(e, true);
+  const e = cur(), photo = $('optPhoto').checked ? (curPhoto || await photoFor(e)) : null;
+  download(vcfBlob(vcOf(e, photo)), fileName(e.c, 'Contact'));
+  mark(e, 'downloaded'); applyFollowUp(e);
+  status('st3', `Saved ${fileName(e.c, 'Contact')} — tap the download, then Add to contacts.`, 'ok');
+  if ($('optQueue').checked && okMail(e.c.email)) queueFor(e, true);
   setTimeout(() => go(4), 900);
 }
+$('btnLater').addEventListener('click', () => { if (!commit()) return go(2); const e = cur(); applyFollowUp(e); if ($('optQueue').checked && okMail(e.c.email)) queueFor(e, true); status('st3', 'Kept in the app. Contacts → "Save all new" puts everyone on your phone at once.', 'ok'); setTimeout(() => go(4), 700); });
 $('btnShareC').addEventListener('click', async () => {
   if (!commit()) return go(2);
-  const e = cur(), c = e.c, photo = $('optPhoto').checked ? (curPhoto || await photoFor(e)) : null, name = fileName(c, 'Contact');
-  const r = await shareFiles([new File([vcard(c, { note: 'Added ' + today(), photo })], name, { type: 'text/vcard' })], whoOf(c));
-  if (r === true) { mark(e, 'shared'); status('st3', 'Shared.', 'ok'); }
+  const e = cur(), photo = $('optPhoto').checked ? (curPhoto || await photoFor(e)) : null;
+  const r = await shareFiles([new File([vcOf(e, photo)], fileName(e.c, 'Contact'), { type: 'text/vcard' })], e.who);
+  if (r === true) { mark(e, 'shared'); applyFollowUp(e); status('st3', 'Shared.', 'ok'); }
   else if (r === 'cancel') status('st3', '');
-  else status('st3', 'Sharing files isn\'t supported in this browser — use Save contact.', 'bad');
+  else status('st3', 'Your phone doesn\'t allow sharing contact files from here — use Save contact.', 'bad');
 });
 
-/* ---------- email + outbox ---------- */
-function mySig() { const me = getMine(); return [[me.prefix, me.first, me.last].filter(Boolean).join(' ') + (me.suffix ? ', ' + me.suffix : ''), me.title, me.company, [me.email, me.mobile].filter(Boolean).join(' | ')].filter(Boolean).join('\n'); }
-function fill(t, c) { const name = [c.first, c.last].filter(Boolean).join(' '); return t.replace(/\{my_signature\}/g, mySig()).replace(/\{first\}/g, c.first || name || 'there').replace(/\{name\}/g, name || 'there').replace(/\{company\}/g, c.company || 'your organization'); }
-function refreshMail(force) {
-  const c = getC();
+/* ---------- messages: text + email ---------- */
+function vars(c, e) {
+  const me = getMine(), name = [c.first, c.last].filter(Boolean).join(' '), ev = (e && e.events.length ? e.events[e.events.length - 1] : $('cEvent').value.trim()) || '';
+  const myName = [me.first, me.last].filter(Boolean).join(' ');
+  const sig = [[me.prefix, me.first, me.last].filter(Boolean).join(' ') + (me.suffix ? ', ' + me.suffix : ''), me.title, me.company, [me.email, me.mobile].filter(Boolean).join(' | ')].filter(Boolean).join('\n');
+  return { first: c.first || name || 'there', name: name || 'there', company: c.company || 'your organization', event: ev ? ' at ' + ev : '', privacy: $('tPriv').value.trim(), my_name: myName || 'me', my_mobile: me.mobile || '', my_email: me.email || '', my_email_sep: me.mobile && me.email ? ' / ' : '', my_signature: sig };
+}
+const fill = (t, c, e) => { const v = vars(c, e); return t.replace(/\{(\w+)\}/g, (m, k) => k in v ? v[k] : m).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, ''); };
+function refreshMsgs(force) {
+  const c = getC(), e = cur();
   if (!$('mTo').dataset.touched || force) $('mTo').value = c.email;
-  if (!mailEdited || force) { $('mSub').value = fill($('tSub').value, c); $('mBody').value = fill($('tBody').value, c); }
+  if (!mailEdited || force) { $('mSub').value = fill($('tSub').value, c, e); $('mBody').value = fill($('tBody').value, c, e); }
+  if (!smsEdited || force) $('smsBody').value = fill($('tSms').value, c, e);
 }
 $('mTo').addEventListener('input', () => $('mTo').dataset.touched = 1);
 ['mSub', 'mBody'].forEach(id => $(id).addEventListener('input', () => mailEdited = true));
+$('smsBody').addEventListener('input', () => smsEdited = true);
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const smsHref = (num, body) => 'sms:' + intl(num) + (isIOS ? '&' : '?') + 'body=' + encodeURIComponent(body);
+const viberHref = num => 'viber://chat?number=' + encodeURIComponent(intl(num));
+const waHref = (num, body) => 'https://wa.me/' + digits(intl(num)) + '?text=' + encodeURIComponent(body);
+const msgrHref = fb => 'https://m.me/' + encodeURIComponent(fbHandle(fb));
+function chanUI() {
+  const c = getC(), num = c.mobile || c.phone;
+  $('btnSms').disabled = !num; $('btnViber').disabled = !num; $('btnWa').disabled = !num; $('btnMsgr').disabled = !c.facebook;
+  $('chanHint').textContent = !num ? 'Add their mobile number in Review to text them.' : 'Viber and Messenger don\'t accept a pre-written message from other apps — the text is copied, so long-press and Paste.' + (c.facebook ? '' : ' Add their Facebook in Review to use Messenger.');
+}
+async function copy(t) { try { await navigator.clipboard.writeText(t); return true; } catch (e) { return false; } }
+function chan(kind) {
+  if (!commit()) return go(2);
+  const e = cur(), c = e.c, num = c.mobile || c.phone, body = $('smsBody').value;
+  if (kind === 'texted') location.href = smsHref(num, body);
+  if (kind === 'whatsapp') location.href = waHref(num, body);
+  if (kind === 'viber') { copy(body); location.href = viberHref(num); }
+  if (kind === 'messenger') { copy(body); location.href = msgrHref(c.facebook); }
+  mark(e, kind); status('st4', kind === 'texted' ? 'Your messaging app opened with the text ready — press Send.' : 'Opened. Message copied — paste it if it isn\'t there.', 'ok');
+}
+$('btnSms').addEventListener('click', () => chan('texted'));
+$('btnViber').addEventListener('click', () => chan('viber'));
+$('btnWa').addEventListener('click', () => chan('whatsapp'));
+$('btnMsgr').addEventListener('click', () => chan('messenger'));
+
 function queueFor(e, auto) {
   const c = e.c, ex = outbox.find(o => o.cid === e.id && !o.sent);
-  const item = { id: ex ? ex.id : newId(), cid: e.id, who: e.who, to: (step === 4 ? $('mTo').value.trim() : '') || c.email, subject: step === 4 ? $('mSub').value : fill($('tSub').value, c), body: step === 4 ? $('mBody').value : fill($('tBody').value, c), created: ex ? ex.created : Date.now(), sent: null };
+  const item = { id: ex ? ex.id : newId(), cid: e.id, who: e.who, to: (step === 4 ? $('mTo').value.trim() : '') || c.email, subject: step === 4 ? $('mSub').value : fill($('tSub').value, c, e), body: step === 4 ? $('mBody').value : fill($('tBody').value, c, e), created: ex ? ex.created : Date.now(), sent: null };
   if (ex) Object.assign(ex, item); else { outbox.unshift(item); mark(e, 'queued', item.to); }
-  saveO(); if (!auto) toast('In Outbox — send it when you\'re online.');
+  saveO(); if (!auto) toast('In Outbox — send it when you have signal.');
   return item;
 }
 const myFile = () => { const me = getMine(); return new File([vcard(me)], fileName(me, 'My contact'), { type: 'text/vcard' }); };
-async function sendShare(item, st) { // copy address, then share sheet with my .vcf
-  if (!okMail(item.to)) { status(st, 'Enter a valid email address first.', 'bad'); return false; }
-  try { await navigator.clipboard.writeText(item.to); } catch (e) {}
+function mailtoHref(item) { return 'mailto:' + encodeURIComponent(item.to) + '?subject=' + encodeURIComponent(item.subject) + '&body=' + encodeURIComponent(item.body); }
+async function emailWithCard(item) { // Android won't share .vcf from web apps: try share, else download card + open email
   const r = await shareFiles([myFile()], item.subject, item.body);
-  if (r === true) { status(st, `Shared. If your email app didn't fill "To", paste ${item.to} (already copied).`, 'ok'); return true; }
-  if (r === 'cancel') { status(st, ''); return false; }
-  fallbackMail(item); status(st, 'Your card was saved to Downloads and your email app opened — tap the paperclip and attach the .vcf from Downloads.', 'ok'); return false;
+  if (r === true) { copy(item.to); return 'shared'; }
+  if (r === 'cancel') return 'cancel';
+  const me = getMine(); download(vcfBlob(vcard(me)), fileName(me, 'My contact'));
+  setTimeout(() => { location.href = mailtoHref(item); }, 700); return 'mailto';
 }
-function mailtoHref(item) {
-  const me = getMine(), sig = '\n\n— My contact —\n' + [[me.prefix, me.first, me.last].filter(Boolean).join(' ') + (me.suffix ? ', ' + me.suffix : ''), me.title, me.company, me.mobile, me.email, me.website].filter(Boolean).join('\n');
-  return 'mailto:' + encodeURIComponent(item.to) + '?subject=' + encodeURIComponent(item.subject) + '&body=' + encodeURIComponent(item.body + (me.mobile && item.body.includes(me.mobile) || me.email && item.body.includes(me.email) ? '' : sig));
-}
-function fallbackMail(item) { const me = getMine(); download(vcfBlob(vcard(me)), fileName(me, 'My contact')); setTimeout(() => { location.href = mailtoHref(item); }, 600); }
 function markSent(item, how) { item.sent = Date.now(); item.how = how; saveO(); const e = contacts.find(x => x.id === item.cid); if (e) mark(e, 'emailed', how); else logAct('emailed', { id: null, who: item.who }, how); }
-const wizItem = () => { if (!commit()) return null; const e = cur(); const it = { to: $('mTo').value.trim(), subject: $('mSub').value, body: $('mBody').value, cid: e.id, who: e.who }; return it; };
-$('btnShareMail').addEventListener('click', async () => { const it = wizItem(); if (!it) return; if (await sendShare(it, 'st4')) { const q = outbox.find(o => o.cid === it.cid && !o.sent); if (q) markSent(q, 'share'); else markSent(Object.assign(it, { id: newId(), created: Date.now() }), 'share'); } });
-$('btnMailto').addEventListener('click', () => { const it = wizItem(); if (!it) return; if (!okMail(it.to)) return status('st4', 'Enter a valid email address first.', 'bad'); location.href = mailtoHref(it); const q = outbox.find(o => o.cid === it.cid && !o.sent) || queueFor(cur(), true); askSent(q, 'st4'); });
+$('btnShareMail').addEventListener('click', async () => {
+  if (!commit()) return go(2); const to = $('mTo').value.trim(); if (!okMail(to)) return status('st4', 'Enter a valid email address first.', 'bad');
+  const item = queueFor(cur(), true); item.to = to; item.subject = $('mSub').value; item.body = $('mBody').value; saveO();
+  const r = await emailWithCard(item);
+  if (r === 'shared') { markSent(item, 'share'); status('st4', 'Shared — pick your email app and paste their address if needed.', 'ok'); }
+  else if (r === 'mailto') status('st4', 'Your card is in Downloads and your email app is open — tap 📎, attach it, Send. Then mark it sent in Outbox.', 'ok');
+});
 $('btnQueue').addEventListener('click', () => { if (!commit()) return; if (!okMail($('mTo').value.trim())) return status('st4', 'Enter a valid email address first.', 'bad'); queueFor(cur()); status('st4', 'Waiting in Outbox.', 'ok'); });
 $('btnMyQR').addEventListener('click', () => { show('more'); morePane('qr'); });
-function askSent(item, st) { status(st, 'After you press Send in your email app, mark it sent in Outbox.', 'ok'); }
 
 function renderOutbox() {
   const box = $('oList'); box.textContent = '';
   const pending = outbox.filter(o => !o.sent), sent = outbox.filter(o => o.sent).slice(0, 30);
-  if (pending.length && navigator.onLine) box.append(el('div', `You're online — ${pending.length} ready to send.`, 'banner'));
-  if (pending.length && !navigator.onLine) box.append(el('div', 'You\'re offline — these will wait. Come back here when you have signal.', 'banner'));
+  if (pending.length) box.append(el('div', navigator.onLine ? `You're online — ${pending.length} ready to send.` : 'You\'re offline — these will wait. Come back here when you have signal.', 'banner'));
   if (!pending.length) box.append(el('p', 'Nothing waiting. Emails you queue while offline show up here.', 'empty'));
   pending.forEach(o => box.append(outItem(o)));
   if (sent.length) { box.append(el('div', 'Sent', 'day')); sent.forEach(o => { const r = el('div', null, 'ev'); r.append(el('time', new Date(o.sent).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })), el('span', 'Sent', 'k'), el('span', o.who + ' · ' + o.to)); box.append(r); }); }
 }
 function outItem(o) {
   const p = el('div', null, 'panel'); p.style.marginBottom = '10px';
-  const h = el('div', null, 'sumc'), av = el('div', initials({ first: o.who.split(' ')[0], last: o.who.split(' ').slice(-1)[0] }), 'av'), t = el('div');
-  t.append(el('b', o.who), el('span', (o.to || 'no email') + ' · queued ' + new Date(o.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })));
-  h.append(av, t);
+  const h = el('div', null, 'sumc'), t = el('div'); t.append(el('b', o.who), el('span', (o.to || 'no email') + ' · queued ' + new Date(o.created).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })));
+  h.append(el('div', initials({ first: o.who, last: o.who.split(' ').slice(-1)[0] }), 'av'), t);
   const ed = el('div'); ed.hidden = true; ed.style.cssText = 'display:grid;gap:8px;margin-bottom:10px';
   const to = el('input'); to.type = 'email'; to.value = o.to; const sub = el('input'); sub.type = 'text'; sub.value = o.subject; const bd = el('textarea'); bd.rows = 7; bd.value = o.body;
   const lt = el('label', 'To'); lt.append(to); const ls = el('label', 'Subject'); ls.append(sub); const lb = el('label', 'Message'); lb.append(bd);
   const sv = el('button', 'Save changes', 'pri'); sv.addEventListener('click', () => { o.to = to.value.trim(); o.subject = sub.value; o.body = bd.value; saveO(); renderOutbox(); });
   ed.append(lt, ls, lb, sv);
-  const st = el('div', null, 'status');
-  const a = el('div', null, 'acts');
-  const s1 = el('button', 'Send with my card attached', 'pri');
-  s1.onclick = async () => { const ok = await sendShareEl(o, st); if (ok) { markSent(o, 'share'); renderOutbox(); toast('Marked as sent.'); } };
-  const s2 = el('button', 'Email without the card'); s2.addEventListener('click', () => { if (!okMail(o.to)) { st.textContent = 'Add a valid email address (Edit).'; st.className = 'status bad'; return; } location.href = mailtoHref(o); st.textContent = 'This opens without your card attached. After you press Send, tap "Mark as sent".'; st.className = 'status ok'; });
+  const st = el('div', null, 'status'), a = el('div', null, 'acts');
+  const s1 = el('button', 'Email with my card', 'pri');
+  s1.addEventListener('click', async () => { if (!okMail(o.to)) { st.textContent = 'Add a valid email address (Edit).'; st.className = 'status bad'; return; } const r = await emailWithCard(o); if (r === 'shared') { markSent(o, 'share'); renderOutbox(); toast('Marked as sent.'); } else if (r === 'mailto') { st.textContent = 'Card saved to Downloads — in your email tap 📎, attach it, Send, then "Mark as sent".'; st.className = 'status ok'; } });
   const s3 = el('button', 'Mark as sent'); s3.addEventListener('click', () => { markSent(o, 'manual'); renderOutbox(); });
   const s4 = el('button', 'Edit'); s4.addEventListener('click', () => { ed.hidden = !ed.hidden; });
   const s5 = el('button', 'Remove', 'del'); s5.addEventListener('click', () => { outbox = outbox.filter(x => x !== o); saveO(); renderOutbox(); });
-  a.append(s1, s2, s3, s4, s5);
-  p.append(h, ed, a, st); return p;
-}
-async function sendShareEl(item, stEl) {
-  if (!okMail(item.to)) { stEl.textContent = 'Add a valid email address (Edit).'; stEl.className = 'status bad'; return false; }
-  try { await navigator.clipboard.writeText(item.to); } catch (e) {}
-  const r = await shareFiles([myFile()], item.subject, item.body);
-  if (r === true) return true;
-  if (r !== 'cancel') { fallbackMail(item); stEl.textContent = 'Your card was saved to Downloads and your email app opened — attach the .vcf with the paperclip, send, then tap "Mark as sent".'; stEl.className = 'status ok'; }
-  return false;
+  a.append(s1, s3, s4, s5); p.append(h, ed, a, st); return p;
 }
 
 /* ---------- contacts tab ---------- */
-let openC = null, sortK = store.get('ctc_sort', 'recent');
+let openC = null, sortK = store.get('ctc_sort', 'recent'), fEv = '', fTg = '';
 $('q').addEventListener('input', renderContacts);
 $('sortSeg').addEventListener('click', e => { const b = e.target.closest('button[data-k]'); if (!b) return; sortK = b.dataset.k; store.set('ctc_sort', sortK); renderContacts(); });
+$('fEvent').addEventListener('change', () => { fEv = $('fEvent').value; renderContacts(); });
+$('fTag').addEventListener('change', () => { fTg = $('fTag').value; renderContacts(); });
 $('btnAdd').addEventListener('click', () => { resetWizard(); show('scan'); go(2); $('c_first').focus({ preventScroll: true }); });
-function renderContacts() {
-  const list = $('cList'), det = $('cDet');
-  [...$('sortSeg').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.k === sortK));
-  if (openC) { const e = contacts.find(x => x.id === openC); if (e) { list.hidden = true; det.hidden = false; $('cTools').hidden = true; $('cTitle').textContent = 'Contact'; renderDetail(e); return; } openC = null; }
-  list.hidden = false; det.hidden = true; $('cTools').hidden = !contacts.length; $('cTitle').textContent = 'Contacts';
-  list.textContent = '';
+function fillSelect(sel, label, items, val) { sel.textContent = ''; const o = el('option', label); o.value = ''; sel.append(o); items.forEach(v => { const x = el('option', v); x.value = v; sel.append(x); }); sel.value = items.includes(val) ? val : ''; }
+const visibleRows = () => {
   const q = $('q').value.trim().toLowerCase();
-  let rows = contacts.filter(e => !q || [e.who, e.c.company, e.c.email, e.c.mobile, e.c.phone, e.c.title, e.c.notes].join(' ').toLowerCase().includes(q));
+  let rows = contacts.filter(e => (!q || [e.who, ...Object.values(e.c), ...e.tags, ...e.events].join(' ').toLowerCase().includes(q)) && (!fEv || e.events.includes(fEv)) && (!fTg || e.tags.includes(fTg)));
   const cmp = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
-  if (sortK === 'name') rows = rows.slice().sort((a, b) => cmp((a.c.last || a.who), (b.c.last || b.who)) || cmp(a.who, b.who));
-  else if (sortK === 'company') rows = rows.slice().sort((a, b) => cmp(a.c.company || '~', b.c.company || '~') || cmp(a.who, b.who));
-  else rows = rows.slice().sort((a, b) => (b.updated || 0) - (a.updated || 0));
-  if (!rows.length) { list.append(el('li', contacts.length ? 'No match.' : 'No contacts yet. Scan a card or tap + New.', 'empty')); return; }
+  if (sortK === 'name') rows.sort((a, b) => cmp(a.c.last || a.who, b.c.last || b.who) || cmp(a.who, b.who));
+  else if (sortK === 'company') rows.sort((a, b) => cmp(a.c.company || '~', b.c.company || '~') || cmp(a.who, b.who));
+  else if (sortK === 'due') rows = rows.filter(e => e.followUp && !e.followDone).sort((a, b) => a.followUp - b.followUp);
+  else rows.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  return rows;
+};
+function renderContacts() {
+  const list = $('cList'), det = $('cDet'), ban = $('cBanners');
+  [...$('sortSeg').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.k === sortK));
+  if (openC) { const e = contacts.find(x => x.id === openC); if (e) { list.hidden = true; ban.hidden = true; det.hidden = false; $('cTools').hidden = true; $('btnAdd').hidden = true; $('cTitle').textContent = 'Contact'; renderDetail(e); return; } openC = null; }
+  list.hidden = false; ban.hidden = false; det.hidden = true; $('cTools').hidden = !contacts.length; $('btnAdd').hidden = false; $('cTitle').textContent = 'Contacts';
+  fillSelect($('fEvent'), 'All events', allEvents(), fEv); fEv = $('fEvent').value;
+  fillSelect($('fTag'), 'All tags', [...new Set(contacts.flatMap(e => e.tags))].sort(), fTg); fTg = $('fTag').value;
+  ban.textContent = '';
+  const due = contacts.filter(isDue);
+  if (due.length && sortK !== 'due') { const b = el('div', null, 'banner warn'); b.append(el('span', `${due.length} follow-up${due.length > 1 ? 's' : ''} due`)); const x = el('button', 'Show', 'pri'); x.addEventListener('click', () => { sortK = 'due'; renderContacts(); }); b.append(x); ban.append(b); }
+  const rows = visibleRows();
+  const unsaved = rows.filter(e => !e.done.includes('downloaded') && !e.done.includes('shared'));
+  if (unsaved.length) { const b = el('div', null, 'banner'); b.append(el('span', `${unsaved.length} ${fEv || fTg || $('q').value ? 'shown ' : ''}not on your phone yet`)); const x = el('button', 'Save all new', 'pri'); x.addEventListener('click', () => saveAll(unsaved)); b.append(x); ban.append(b); }
+  if (backupDue()) { const b = el('div', null, 'banner warn'); b.append(el('span', lastBackup ? `Last backup ${ago(lastBackup)}` : 'You haven\'t backed up yet — a lost phone means lost contacts.')); const x = el('button', 'Back up'); x.addEventListener('click', () => { show('more'); morePane('sync'); }); b.append(x); ban.append(b); }
+  if (rows.length && (fEv || fTg)) { const b = el('div', null, 'acts'); b.style.marginBottom = '10px'; const x = el('button', `Save these ${rows.length} to phone (.vcf)`); x.addEventListener('click', () => saveAll(rows)); b.append(x); ban.append(b); }
+  list.textContent = '';
+  if (!rows.length) { list.append(el('li', contacts.length ? (sortK === 'due' ? 'No follow-ups scheduled.' : 'No match.') : 'No contacts yet. Scan a card or tap + New.', 'empty')); return; }
   rows.forEach(e => {
-    const li = el('li'), b = el('button', null, 'row'), t = el('div'), av = el('div', initials(e.c), 'av');
-    t.append(el('b', e.who), el('span', [e.c.company, e.done.length ? e.done.map(k => KIND[k]).join(' · ') : 'Not saved to phone yet'].filter(Boolean).join(' — ')));
+    const li = el('li'), b = el('button', null, 'row'), t = el('div'), av = el('div', initials(e.c), 'av'), sub = el('span');
+    if (e.followUp && !e.followDone) { const p = el('span', (isDue(e) ? 'Due ' : '') + fmtDate(e.followUp), 'pill' + (isDue(e) ? ' due' : '')); p.style.display = 'inline-flex'; p.style.marginRight = '6px'; sub.append(p); }
+    sub.append(document.createTextNode([e.c.company, e.events[e.events.length - 1], e.tags.slice(0, 2).join(', ')].filter(Boolean).join(' · ') || (e.done.length ? e.done.map(k => KIND[k]).join(' · ') : 'Not saved to phone yet')));
+    t.append(el('b', e.who), sub);
     b.append(av, t, el('i', '›')); avatarInto(av, e, e.c);
     b.addEventListener('click', () => { openC = e.id; renderContacts(); });
     li.append(b); list.append(li);
   });
+}
+async function saveAll(list) {
+  if (!list.length) return;
+  let t = ''; for (const e of list) t += vcOf(e, $('defPhoto').checked ? await photoFor(e) : null);
+  const label = fEv || fTg || 'contacts';
+  download(vcfBlob(t), `${label.replace(/[^\p{L}\p{N} _.-]/gu, '').trim() || 'contacts'} (${list.length}).vcf`);
+  list.forEach(e => { if (!e.done.includes('downloaded')) e.done.push('downloaded'); e.updated = e.updated || Date.now(); });
+  saveC(); logAct('downloaded', null, `${list.length} contact${list.length === 1 ? "" : "s"} at once${fEv ? ' · ' + fEv : ''}`);
+  toast(`Open the file and choose Import / Add all — ${list.length} contacts.`); renderContacts();
+}
+function icsFor(e) {
+  const p = n => String(n).padStart(2, '0'), d = new Date(e.followUp), ds = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`, e2 = new Date(e.followUp + DAY), de = `${e2.getFullYear()}${p(e2.getMonth() + 1)}${p(e2.getDate())}`;
+  const ix = s => String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
+  const desc = [e.c.title, e.c.company, e.c.mobile, e.c.email, e.events.length ? 'Met at ' + e.events.join(', ') : '', e.c.notes].filter(Boolean).join('\n');
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Card to Contact//EN', 'BEGIN:VEVENT', 'UID:' + e.id + '-fu@card-to-contact', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, ''), 'DTSTART;VALUE=DATE:' + ds, 'DTEND;VALUE=DATE:' + de, 'SUMMARY:' + ix('Follow up: ' + e.who), 'DESCRIPTION:' + ix(desc), 'BEGIN:VALARM', 'TRIGGER:PT9H', 'ACTION:DISPLAY', 'DESCRIPTION:' + ix('Follow up: ' + e.who), 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].map(fold).join('\r\n');
 }
 async function renderDetail(e) {
   const d = $('cDet'), c = e.c; d.textContent = '';
   const back = el('button', '‹ All contacts'); back.style.marginBottom = '12px'; back.addEventListener('click', () => { openC = null; renderContacts(); });
   d.append(back);
   const ph = await photoFor(e); if (ph) { const i = el('img', null, 'photo'); i.src = ph; i.alt = 'Card photo'; d.append(i); }
-  const head = el('div', null, 'sumc'), t = el('div'), av = el('div', initials(c), 'av'); t.append(el('b', e.who), el('span', [c.title, c.company].filter(Boolean).join(' · ')));
+  const head = el('div', null, 'sumc'), t = el('div'), av = el('div', initials(c), 'av'); t.append(el('b', [c.prefix, e.who].filter(Boolean).join(' ') + (c.suffix ? ', ' + c.suffix : '')), el('span', [c.title, c.company].filter(Boolean).join(' · ')));
   head.append(av, t); avatarInto(av, e, c);
-  const dl = el('dl'); F.forEach(([k, l]) => { if (c[k]) dl.append(el('dt', l), el('dd', c[k])); });
-  dl.append(el('dt', 'Source'), el('dd', e.src || '—'), el('dt', 'Done'), el('dd', e.done.map(k => KIND[k]).join(', ') || 'Nothing yet'), el('dt', 'Added'), el('dd', new Date(e.created || Date.now()).toLocaleString()));
-  const st = el('div', null, 'status'), acts = el('div', null, 'acts');
-  const ed = el('button', 'Edit', 'pri'); ed.addEventListener('click', () => { fillForm(c); curId = e.id; src = e.src; curPhoto = ph; setEditing(e); setOCR([]); show('scan'); go(2); });
-  const sv = el('button', 'Save .vcf'); sv.addEventListener('click', () => { download(vcfBlob(vcard(c, { note: 'Added ' + today(), photo: $('defPhoto').checked ? ph : null })), fileName(c, 'Contact')); mark(e, 'downloaded'); st.textContent = 'Saved — tap the download, then Add to contacts.'; st.className = 'status ok'; });
-  const sh = el('button', 'Share…'); sh.addEventListener('click', async () => { const r = await shareFiles([new File([vcard(c, { photo: $('defPhoto').checked ? ph : null })], fileName(c, 'Contact'), { type: 'text/vcard' })], e.who); if (r === true) mark(e, 'shared'); else if (r !== 'cancel') { st.textContent = 'Sharing files isn\'t supported here — use Save .vcf.'; st.className = 'status bad'; } });
-  const em = el('button', 'Email my card'); em.addEventListener('click', () => { fillForm(c); curId = e.id; curPhoto = ph; show('scan'); go(4); });
-  acts.append(ed, sv, sh, em);
-  const num = (c.mobile || c.phone || '').replace(/[^\d+]/g, '');
-  if (num) { const a = el('a', 'Call'); a.href = 'tel:' + num; const s = el('a', 'Text'); s.href = 'sms:' + num; acts.append(a, s); }
-  if (okMail(c.email)) { const a = el('a', 'Email'); a.href = 'mailto:' + c.email; acts.append(a); }
+  const st = el('div', null, 'status');
+  // follow-up box
+  const fu = el('div', null, 'panel'); fu.style.marginBottom = '12px';
+  fu.append(el('div', e.followUp && !e.followDone ? (isDue(e) ? 'Follow-up due: ' : 'Follow up on: ') + fmtDate(e.followUp) : e.followDone ? 'Followed up ✓' : 'No follow-up set', ''));
+  fu.firstChild.style.cssText = 'font-weight:600;margin-bottom:8px' + (isDue(e) ? ';color:var(--warn)' : '');
+  const seg = el('div', null, 'seg');
+  [[1, 'Tomorrow'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '1 month']].forEach(([n, l]) => { const b = el('button', l); b.addEventListener('click', () => { e.followUp = startOfDay() + n * DAY + 9 * 3600000; e.followDone = false; e.updated = Date.now(); saveC(); logAct('followup', e, fmtDate(e.followUp)); renderDetail(e); }); seg.append(b); });
+  fu.append(seg);
+  if (e.followUp && !e.followDone) { const a = el('div', null, 'acts'); a.style.marginTop = '8px'; const done = el('button', 'Mark followed up', 'pri'); done.addEventListener('click', () => { e.followDone = true; e.updated = Date.now(); saveC(); logAct('followdone', e); renderDetail(e); }); const cal = el('button', 'Add to calendar'); cal.addEventListener('click', () => { download(new Blob([icsFor(e)], { type: 'text/calendar' }), 'Follow up ' + e.who.replace(/[^\p{L}\p{N} ]/gu, '') + '.ics'); st.textContent = 'Open the downloaded file to add the reminder to your calendar.'; st.className = 'status ok'; }); a.append(done, cal); fu.append(a); }
+  const dl = el('dl'); F.forEach(([k, l]) => { if (c[k]) dl.append(el('dt', l.split(' (')[0]), el('dd', c[k])); });
+  dl.append(el('dt', 'Met at'), el('dd', e.events.join(', ') || '—'), el('dt', 'Tags'), el('dd', e.tags.join(', ') || '—'), el('dt', 'Source'), el('dd', e.src || '—'), el('dt', 'Done'), el('dd', e.done.map(k => KIND[k] || k).join(', ') || 'Nothing yet'), el('dt', 'Added'), el('dd', new Date(e.created || Date.now()).toLocaleString()));
+  const acts = el('div', null, 'acts');
+  const ed = el('button', 'Edit', 'pri'); ed.addEventListener('click', () => { fillForm(c, e); curId = e.id; src = e.src; curPhoto = ph; setEditing(e); setOCR([]); show('scan'); go(2); });
+  const sv = el('button', 'Save to phone'); sv.addEventListener('click', () => { download(vcfBlob(vcOf(e, $('defPhoto').checked ? ph : null)), fileName(c, 'Contact')); mark(e, 'downloaded'); st.textContent = 'Saved — tap the download, then Add to contacts.'; st.className = 'status ok'; });
+  const fw = el('button', 'Follow up…'); fw.addEventListener('click', () => { fillForm(c, e); curId = e.id; curPhoto = ph; show('scan'); go(4); });
+  acts.append(ed, sv, fw);
+  const num = c.mobile || c.phone;
+  if (num) { const a = el('a', 'Call'); a.href = 'tel:' + intl(num); acts.append(a); }
   const del = el('button', 'Delete', 'del'); acts.append(del);
   const conf = el('div', null, 'confirm'); conf.hidden = true;
   const cy = el('button', 'Yes, delete', 'del pri'), cn = el('button', 'Cancel'), ca = el('div', null, 'acts'); ca.append(cy, cn);
   conf.append(el('span', 'Delete ' + e.who + ' from this app? It stays in your phone contacts if you added it.'), ca);
   del.addEventListener('click', () => { conf.hidden = false; del.hidden = true; });
   cn.addEventListener('click', () => { conf.hidden = true; del.hidden = false; });
-  cy.addEventListener('click', () => { contacts = contacts.filter(x => x.id !== e.id); idb.del(e.id); outbox = outbox.filter(o => o.cid !== e.id || o.sent); saveO(); saveC(); logAct('deleted', e); if (curId === e.id) resetWizard(); openC = null; renderContacts(); });
-  d.append(head, dl, acts, conf, st, el('p', 'To open them in your phone, search "' + e.who + '" in your Contacts app.', 'hint'));
+  cy.addEventListener('click', () => { contacts = contacts.filter(x => x.id !== e.id); idb.photos.del(e.id); outbox = outbox.filter(o => o.cid !== e.id || o.sent); saveO(); saveC(); logAct('deleted', e); if (curId === e.id) resetWizard(); openC = null; renderContacts(); });
+  d.append(head, fu, dl, acts, conf, st);
 }
 
 /* ---------- activity ---------- */
 let aF = 'all';
-const AF = [['all', 'All'], ['added', 'Added'], ['edited', 'Edits'], ['saved', 'Saved'], ['mail', 'Emails'], ['backup', 'Backup'], ['deleted', 'Deleted']];
-const inF = k => aF === 'all' || k === aF || (aF === 'saved' && (k === 'downloaded' || k === 'shared')) || (aF === 'mail' && (k === 'emailed' || k === 'queued')) || (aF === 'deleted' && k === 'wiped') || (aF === 'backup' && (k === 'imported' || k === 'exported'));
+const AF = [['all', 'All'], ['added', 'Added'], ['edited', 'Edits'], ['saved', 'Saved'], ['msg', 'Messages'], ['fu', 'Follow-ups'], ['backup', 'Backup'], ['deleted', 'Deleted']];
+const inF = k => aF === 'all' || k === aF || (aF === 'edited' && k === 'merged') || (aF === 'added' && k === 'snapped') || (aF === 'saved' && (k === 'downloaded' || k === 'shared')) || (aF === 'msg' && ['emailed', 'queued', 'texted', 'viber', 'whatsapp', 'messenger'].includes(k)) || (aF === 'fu' && (k === 'followup' || k === 'followdone')) || (aF === 'deleted' && k === 'wiped') || (aF === 'backup' && (k === 'imported' || k === 'exported'));
 function renderActs() {
   const f = $('aFilter'); f.textContent = '';
   AF.forEach(([k, l]) => { const b = el('button', l); b.setAttribute('aria-pressed', aF === k); b.addEventListener('click', () => { aF = k; renderActs(); }); f.append(b); });
@@ -542,7 +744,7 @@ function renderActs() {
   const rows = acts.filter(a => inF(a.kind));
   if (!rows.length) { box.append(el('p', 'No activity yet.', 'empty')); return; }
   const now = new Date(), dk = d => d.toDateString(), y = new Date(now); y.setDate(now.getDate() - 1); let last = '';
-  rows.slice(0, 400).forEach(a => {
+  rows.slice(0, 500).forEach(a => {
     const d = new Date(a.ts), k = dk(d);
     if (k !== last) { last = k; box.append(el('div', k === dk(now) ? 'Today' : k === dk(y) ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' }), 'day')); }
     const b = el('button', null, 'ev');
@@ -552,48 +754,51 @@ function renderActs() {
   });
 }
 
-/* ---------- more: panes ---------- */
+/* ---------- more ---------- */
 function morePane(p) {
   $('moreMenu').hidden = !!p; document.querySelectorAll('.pane').forEach(x => x.hidden = x.dataset.pane !== p);
-  $('mTitle').textContent = p ? ({ qr: 'My QR code', me: 'My details', tpl: 'Email message', sync: 'Backup & sync', install: 'Install & offline', danger: 'Danger zone' })[p] : 'More';
-  if (p === 'qr') drawMyQR(); if (p === 'install') renderInstall();
-  $('v-more').querySelector('.scroll').scrollTop = 0;
+  $('mTitle').textContent = p ? ({ qr: 'My QR code', me: 'My details', tpl: 'Messages', sync: 'Backup & sync', install: 'Install & offline', danger: 'Danger zone' })[p] : 'More';
+  if (p === 'qr') drawMyQR(); if (p === 'install') renderInstall(); if (p === 'sync') renderBk();
+  $('v-more').querySelector('.scroll').scrollTop = 0; badges();
 }
 $('moreMenu').addEventListener('click', e => { const b = e.target.closest('button[data-p]'); if (b) morePane(b.dataset.p); });
 document.querySelectorAll('.pback').forEach(b => b.addEventListener('click', () => morePane(null)));
 function drawMyQR() {
-  const box = $('myQR'); box.textContent = '';
-  const me = getMine(), txt = vcard(me);
-  if (!me.first && !me.last) { box.textContent = 'Fill in My details first.'; box.style.color = '#333'; return; }
-  try { const qr = qrcode(0, 'M'); qr.addData(txt, 'Byte'); qr.make(); box.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); }
+  const box = $('myQR'); box.textContent = ''; box.style.color = '#333';
+  const me = getMine(); if (!me.first && !me.last) { box.textContent = 'Fill in My details first.'; return; }
+  try { const qr = qrcode(0, 'M'); qr.addData(vcard(me), 'Byte'); qr.make(); box.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); }
   catch (e) { box.textContent = 'Your details are too long for one QR code — shorten the address or title.'; }
 }
 $('btnMyVcf').addEventListener('click', () => { const me = getMine(); download(vcfBlob(vcard(me)), fileName(me, 'My contact')); });
-$('btnMyShare').addEventListener('click', async () => { const r = await shareFiles([myFile()], 'My contact'); if (r === false) toast('Sharing files isn\'t supported here — use Save my .vcf.'); });
-M.forEach(([k]) => $('m_' + k).addEventListener('input', () => { store.set('ctc_mine', getMine()); setupNote(); refreshMail(); }));
+M.forEach(([k]) => $('m_' + k).addEventListener('input', () => { store.set('ctc_mine', getMine()); setupNote(); refreshMsgs(); }));
 function setupNote() { const me = getMine(); $('setup').hidden = !!(me.first && (me.email || me.mobile)); }
 $('btnSetup').addEventListener('click', () => { show('more'); morePane('me'); });
-$('tSub').addEventListener('input', () => { store.set('ctc_sub', $('tSub').value); mailEdited = false; refreshMail(); });
-$('tBody').addEventListener('input', () => { store.set('ctc_body', $('tBody').value); mailEdited = false; refreshMail(); });
-$('btnReset').addEventListener('click', () => { $('tSub').value = SUB_DEF; $('tBody').value = BODY_DEF; store.set('ctc_sub', SUB_DEF); store.set('ctc_body', BODY_DEF); mailEdited = false; refreshMail(); });
+$('btnReset').addEventListener('click', () => { TPL.forEach(([id, k, d]) => { $(id).value = d; store.set(k, d); }); mailEdited = smsEdited = false; refreshMsgs(); toast('Default messages restored.'); });
 
 /* ---------- backup & sync ---------- */
+function renderBk() { const kv = $('bkKv'); kv.textContent = ''; kv.append(el('dt', 'Last backup'), el('dd', lastBackup ? new Date(lastBackup).toLocaleString() + ' (' + ago(lastBackup) + ')' : 'Never'), el('dt', 'Contacts'), el('dd', String(contacts.length)), el('dt', 'Changed since'), el('dd', changedSince > lastBackup ? 'Yes' : 'No')); }
 async function buildBackup() {
   const withPhotos = $('bkPhotos').checked, cs = [];
-  for (const e of contacts) { const x = Object.assign({}, e); if (withPhotos && e.photo) x.photoData = await idb.get(e.id); cs.push(x); }
-  return { app: 'card-to-contact', format: 1, from: 'offline', exported: new Date().toISOString(), contacts: cs, acts, outbox, settings: { mine: getMine(), sub: $('tSub').value, body: $('tBody').value } };
+  for (const e of contacts) { const x = JSON.parse(JSON.stringify(e)); if (withPhotos && e.photo) x.photoData = await idb.photos.get(e.id); cs.push(x); }
+  return { app: 'card-to-contact', format: 2, from: 'offline', exported: new Date().toISOString(), contacts: cs, acts, outbox, settings: { mine: getMine(), event: curEvent, tags: store.get('ctc_tags', []) } };
 }
 const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; };
-$('btnExport').addEventListener('click', async () => { const b = await buildBackup(); download(new Blob([JSON.stringify(b)], { type: 'application/json' }), `card-to-contact-backup_${stamp()}.json`); logAct('exported', null, contacts.length + ' contacts'); status('stB', `Backup saved (${contacts.length} contacts).`, 'ok'); });
-$('btnExportShare').addEventListener('click', async () => { const b = await buildBackup(); const r = await shareFiles([new File([JSON.stringify(b)], `card-to-contact-backup_${stamp()}.json`, { type: 'application/json' })], 'Card to Contact backup'); if (r === true) { logAct('exported', null, contacts.length + ' contacts'); status('stB', 'Backup shared.', 'ok'); } else if (r === false) status('stB', 'Sharing files isn\'t supported here — use Save backup.', 'bad'); });
+function backedUp(how) { lastBackup = Date.now(); store.set('ctc_lastBackup', lastBackup); logAct('exported', null, contacts.length + ' contacts · ' + how); badges(); renderBk(); }
+$('btnExport').addEventListener('click', async () => { const b = await buildBackup(); download(new Blob([JSON.stringify(b)], { type: 'application/json' }), `card-to-contact-backup_${stamp()}.json`); backedUp('file'); status('stB', `Backup saved to Downloads (${contacts.length} contacts). Copy it somewhere safe, like Drive.`, 'ok'); });
+$('btnExportShare').addEventListener('click', async () => {
+  const b = await buildBackup(), name = `card-to-contact-backup_${stamp()}.txt`; // .txt: Android allows sharing text files, not .json
+  const r = await shareFiles([new File([JSON.stringify(b)], name, { type: 'text/plain' })], 'Card to Contact backup');
+  if (r === true) { backedUp('shared'); status('stB', 'Backup shared. Choose Drive to keep it safe.', 'ok'); }
+  else if (r === false) { download(new Blob([JSON.stringify(b)], { type: 'text/plain' }), name); backedUp('file'); status('stB', 'Sharing isn\'t available — the backup was saved to Downloads instead.', 'ok'); }
+});
 $('btnImport').addEventListener('click', () => $('fImport').click());
-$('fImport').addEventListener('change', async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+$('fImport').addEventListener('change', async ev => {
+  const f = ev.target.files[0]; ev.target.value = ''; if (!f) return;
   try {
     const text = await f.text();
     if (/BEGIN:VCARD/i.test(text)) {
       const list = parseVcfFile(text); let n = 0;
-      for (const c of list) { const photo = c._photo; delete c._photo; const ent = { id: newId(), c, who: whoOf(c), done: [], src: 'Imported .vcf', created: Date.now(), updated: Date.now(), photo: !!photo }; contacts.unshift(ent); if (photo) await idb.set(ent.id, photo); n++; }
+      for (const r of list) { const ent = { id: newId(), c: Object.assign(blank(), r.c), who: whoOf(r.c), done: [], src: 'Imported .vcf', created: Date.now(), updated: Date.now(), photo: !!r.photo, tags: r.tags || [], events: [], followUp: null, followDone: false }; contacts.unshift(ent); if (r.photo) await idb.photos.set(ent.id, r.photo); n++; }
       saveC(); logAct('imported', null, n + ' from .vcf'); status('stB', `Imported ${n} contact${n === 1 ? '' : 's'} from the .vcf.`, n ? 'ok' : 'bad'); return;
     }
     const r = await mergeBackup(JSON.parse(text));
@@ -603,29 +808,29 @@ $('fImport').addEventListener('change', async e => {
 async function mergeBackup(b) {
   if (!b || b.app !== 'card-to-contact' || !Array.isArray(b.contacts)) throw new Error('unrecognised file');
   let added = 0, updated = 0, same = 0;
+  const S = v => String(v == null ? '' : v), arr = v => Array.isArray(v) ? v.map(S).filter(Boolean) : [];
   for (const x of b.contacts) {
     if (!x || !x.id || !x.c) continue;
-    const e = contacts.find(y => y.id === x.id), pd = x.photoData; delete x.photoData;
-    const clean = { id: String(x.id), c: Object.fromEntries(F.map(([k]) => [k, String(x.c[k] || '')])), who: '', done: Array.isArray(x.done) ? x.done.map(String) : [], src: String(x.src || 'Imported'), created: +x.created || Date.now(), updated: +x.updated || 0, photo: !!(x.photo || pd) };
-    clean.who = whoOf(clean.c);
-    if (!e) { contacts.push(clean); added++; if (pd) await idb.set(clean.id, pd); }
-    else if (clean.updated > (e.updated || 0)) { clean.done = [...new Set([...e.done, ...clean.done])]; clean.photo = e.photo || clean.photo; Object.assign(e, clean); updated++; if (pd) await idb.set(e.id, pd); }
-    else { e.done = [...new Set([...e.done, ...clean.done])]; same++; }
+    const e = contacts.find(y => y.id === x.id), pd = x.photoData;
+    const cl = { id: S(x.id), c: Object.fromEntries(F.map(([k]) => [k, S(x.c[k])])), done: arr(x.done), src: S(x.src || 'Imported'), created: +x.created || Date.now(), updated: +x.updated || 0, photo: !!(x.photo || pd), tags: arr(x.tags), events: arr(x.events).length ? arr(x.events) : (x.event ? [S(x.event)] : []), followUp: +x.followUp || null, followDone: !!x.followDone };
+    cl.who = whoOf(cl.c);
+    if (!e) { contacts.push(cl); added++; if (pd) await idb.photos.set(cl.id, pd); }
+    else if (cl.updated > (e.updated || 0)) { cl.done = [...new Set([...e.done, ...cl.done])]; cl.tags = [...new Set([...e.tags, ...cl.tags])]; cl.events = [...new Set([...e.events, ...cl.events])]; cl.photo = e.photo || cl.photo; Object.assign(e, cl); updated++; if (pd) await idb.photos.set(e.id, pd); }
+    else { e.done = [...new Set([...e.done, ...cl.done])]; e.tags = [...new Set([...e.tags, ...cl.tags])]; e.events = [...new Set([...e.events, ...cl.events])]; same++; }
   }
   contacts.sort((a, b) => (b.updated || 0) - (a.updated || 0));
   const key = a => a.ts + '|' + a.kind + '|' + (a.id || '') + '|' + (a.note || '');
   const seen = new Set(acts.map(key)); let na = 0;
-  (Array.isArray(b.acts) ? b.acts : []).forEach(a => { if (a && a.ts && a.kind && !seen.has(key(a))) { acts.push({ ts: +a.ts, kind: String(a.kind), id: a.id ? String(a.id) : null, who: String(a.who || ''), note: String(a.note || '') }); seen.add(key(a)); na++; } });
-  acts.sort((x, y) => y.ts - x.ts); acts = acts.slice(0, 1000);
-  let no = 0; (Array.isArray(b.outbox) ? b.outbox : []).forEach(o => { if (o && o.id && !outbox.some(x => x.id === o.id)) { outbox.push({ id: String(o.id), cid: String(o.cid || ''), who: String(o.who || ''), to: String(o.to || ''), subject: String(o.subject || ''), body: String(o.body || ''), created: +o.created || Date.now(), sent: o.sent ? +o.sent : null }); no++; } });
+  (Array.isArray(b.acts) ? b.acts : []).forEach(a => { if (a && a.ts && a.kind && !seen.has(key(a))) { acts.push({ ts: +a.ts, kind: S(a.kind), id: a.id ? S(a.id) : null, who: S(a.who), note: S(a.note) }); seen.add(key(a)); na++; } });
+  acts.sort((p, q) => q.ts - p.ts); acts = acts.slice(0, 1500);
+  let no = 0; (Array.isArray(b.outbox) ? b.outbox : []).forEach(o => { if (o && o.id && !outbox.some(x => x.id === o.id)) { outbox.push({ id: S(o.id), cid: S(o.cid), who: S(o.who), to: S(o.to), subject: S(o.subject), body: S(o.body), created: +o.created || Date.now(), sent: o.sent ? +o.sent : null }); no++; } });
   saveC(); saveO(); store.set('ctc_acts', acts); logAct('imported', null, `${added} new, ${updated} updated`);
   return { added, updated, same, acts: na, out: no };
 }
-$('btnAllVcf').addEventListener('click', async () => { if (!contacts.length) return toast('No contacts yet.'); let t = ''; for (const e of contacts) t += vcard(e.c, { photo: $('defPhoto').checked ? await photoFor(e) : null }); download(vcfBlob(t), `All contacts_${stamp()}.vcf`); toast('Open the file and choose Add all / Import.'); });
-$('btnCsv').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const q = v => '"' + String(v || '').replace(/"/g, '""') + '"'; const rows = [F.map(([, l]) => q(l.split(' (')[0])).concat(q('Source'), q('Added')).join(',')].concat(contacts.map(e => F.map(([k]) => q(e.c[k])).concat(q(e.src), q(new Date(e.created).toLocaleString())).join(','))); download(new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv' }), `Contacts_${stamp()}.csv`); });
+$('btnAllVcf').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const f0 = fEv, t0 = fTg; fEv = fTg = ''; saveAll(contacts.slice()); fEv = f0; fTg = t0; });
+$('btnCsv').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const q = v => '"' + String(v || '').replace(/"/g, '""') + '"'; const head = F.map(([, l]) => q(l.split(' (')[0])).concat(['Met at', 'Tags', 'Follow up', 'Source', 'Added'].map(q)).join(','); const rows = contacts.map(e => F.map(([k]) => q(e.c[k])).concat(q(e.events.join('; ')), q(e.tags.join('; ')), q(e.followUp && !e.followDone ? new Date(e.followUp).toLocaleDateString() : ''), q(e.src), q(new Date(e.created).toLocaleString())).join(',')); download(new Blob(['\ufeff' + [head, ...rows].join('\r\n')], { type: 'text/csv' }), `Contacts_${stamp()}.csv`); });
 
 /* ---------- install & offline ---------- */
-const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 let deferredPrompt = null;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredPrompt = e; if (view === 'more') renderInstall(); });
@@ -633,43 +838,35 @@ $('btnInstall').addEventListener('click', async () => { if (!deferredPrompt) ret
 async function renderInstall() {
   const body = $('insBody'); body.textContent = '';
   if (standalone()) { $('insTitle').textContent = 'Installed ✓'; body.append(el('p', 'You\'re using the home-screen app. It opens and works without internet.', 'hint')); $('btnInstall').hidden = true; }
-  else {
-    $('insTitle').textContent = 'Add to your home screen';
-    const ol = el('ol', null, 'howto');
-    (isIOS ? ['Open this page in Safari (not inside another app).', 'Tap the Share button (square with an arrow).', 'Scroll down and tap "Add to Home Screen".', 'Tap Add. Open the app from its new icon.'] : ['Open this page in Chrome.', 'Tap Install app below — or ⋮ menu → "Install app" / "Add to Home screen".', 'Open the app from its new icon.']).forEach(s => ol.append(el('li', s)));
-    body.append(ol); $('btnInstall').hidden = !deferredPrompt;
-  }
-  const kv = $('offKv'); kv.textContent = '';
-  const add = (k, v) => kv.append(el('dt', k), el('dd', v));
-  const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
-  add('Offline ready', sw ? 'Yes' : (navigator.serviceWorker ? 'Not yet — reload once while online' : 'Not supported in this browser'));
-  let ocrReady = 'Checking…'; add('Card reading', ocrReady);
-  try { const c = await caches.open(CACHE_NAME_HINT()); const hit = await c.match(new URL('eng.traineddata.gz', location.href).href); kv.lastChild.textContent = hit ? 'Available offline' : 'Downloads on first use'; } catch (e) { kv.lastChild.textContent = 'Unknown'; }
+  else { $('insTitle').textContent = 'Add to your home screen'; const ol = el('ol', null, 'howto'); (isIOS ? ['Open this page in Safari.', 'Tap Share (square with an arrow).', 'Tap "Add to Home Screen", then Add.'] : ['Open this page in Chrome.', 'Tap Install app below — or ⋮ → "Install app" / "Add to Home screen" → Install.', 'Find Card2Contact in your app list.']).forEach(s => ol.append(el('li', s))); body.append(ol); $('btnInstall').hidden = !deferredPrompt; }
+  const kv = $('offKv'); kv.textContent = ''; const add = (k, v) => { const dd = el('dd', v); kv.append(el('dt', k), dd); return dd; };
+  add('Offline ready', navigator.serviceWorker && navigator.serviceWorker.controller ? 'Yes' : (navigator.serviceWorker ? 'Not yet — reload once while online' : 'Not supported in this browser'));
+  const ocr = add('Card reading', 'Checking…');
+  try { const c = await caches.open('ctc-' + APP_VERSION); ocr.textContent = (await c.match(new URL('eng.traineddata.gz', location.href).href)) ? 'Available offline' : 'Downloads on first use'; } catch (e) { ocr.textContent = 'Unknown'; }
   try { if (navigator.storage && navigator.storage.persisted) add('Data protection', (await navigator.storage.persisted()) ? 'Protected from clean-up' : 'Not protected yet'); } catch (e) {}
   try { if (navigator.storage && navigator.storage.estimate) { const q = await navigator.storage.estimate(); add('Space used', (q.usage / 1048576).toFixed(1) + ' MB'); } } catch (e) {}
-  add('Contacts', String(contacts.length)); add('Version', APP_VERSION);
+  add('Contacts', String(contacts.length)); add('Photos to review', String(snaps.length)); add('Version', APP_VERSION);
 }
-const CACHE_NAME_HINT = () => 'ctc-' + APP_VERSION;
-$('btnPersist').addEventListener('click', async () => { try { const ok = navigator.storage && navigator.storage.persist && await navigator.storage.persist(); status('stI', ok ? 'Your data is protected from automatic clean-up.' : 'The browser didn\'t allow it yet — installing to the home screen usually helps. Keep backups too.', ok ? 'ok' : 'bad'); renderInstall(); } catch (e) { status('stI', 'Not supported here — keep backups.', 'bad'); } });
-$('btnUpdate').addEventListener('click', async () => { if (!navigator.onLine) return status('stI', 'You\'re offline — check again when online.', 'bad'); const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (!r) return status('stI', 'Offline mode isn\'t set up yet — reload once.', 'bad'); await r.update(); status('stI', r.installing || r.waiting ? 'Update found — it will apply when you reopen the app.' : 'You have the latest version.', 'ok'); });
+$('btnPersist').addEventListener('click', async () => { try { const ok = navigator.storage && navigator.storage.persist && await navigator.storage.persist(); status('stI', ok ? 'Your data is protected from automatic clean-up.' : 'The browser didn\'t allow it yet — installing the app usually helps. Keep backups too.', ok ? 'ok' : 'bad'); renderInstall(); } catch (e) { status('stI', 'Not supported here — keep backups.', 'bad'); } });
+$('btnUpdate').addEventListener('click', async () => { if (!navigator.onLine) return status('stI', 'You\'re offline — check again when online.', 'bad'); const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (!r) return status('stI', 'Offline mode isn\'t set up yet — reload once.', 'bad'); await r.update(); status('stI', r.installing || r.waiting ? 'Update found — close and reopen the app.' : 'You have the latest version.', 'ok'); });
 
 /* ---------- danger zone ---------- */
-$('dz').addEventListener('input', () => { const ok = $('dz').value.trim().toUpperCase() === 'DELETE'; ['btnWipeC', 'btnWipeA', 'btnWipeO'].forEach(id => $(id).disabled = !ok); });
-const relock = () => { $('dz').value = ''; ['btnWipeC', 'btnWipeA', 'btnWipeO'].forEach(id => $(id).disabled = true); };
-$('btnWipeC').addEventListener('click', () => { const n = contacts.length; contacts = []; idb.clear(); saveC(); logAct('wiped', null, n + ' contacts'); resetWizard(); relock(); status('stD', `Deleted ${n} contact${n === 1 ? '' : 's'}.`, 'ok'); });
+const WIPE = ['btnWipeC', 'btnWipeA', 'btnWipeO', 'btnWipeS'];
+$('dz').addEventListener('input', () => { const ok = $('dz').value.trim().toUpperCase() === 'DELETE'; WIPE.forEach(id => $(id).disabled = !ok); });
+const relock = () => { $('dz').value = ''; WIPE.forEach(id => $(id).disabled = true); };
+$('btnWipeC').addEventListener('click', () => { const n = contacts.length; contacts = []; idb.photos.clear(); saveC(); logAct('wiped', null, n + ' contacts'); resetWizard(); relock(); status('stD', `Deleted ${n} contact${n === 1 ? '' : 's'}.`, 'ok'); });
 $('btnWipeA').addEventListener('click', () => { acts = []; store.set('ctc_acts', acts); relock(); status('stD', 'Activity log cleared.', 'ok'); });
 $('btnWipeO').addEventListener('click', () => { outbox = []; saveO(); relock(); status('stD', 'Outbox emptied.', 'ok'); });
+$('btnWipeS').addEventListener('click', () => { const n = snaps.length; snaps = []; idb.snaps.clear(); saveS(); relock(); status('stD', `Discarded ${n} photo${n === 1 ? '' : 's'}.`, 'ok'); });
 
 /* ---------- service worker ---------- */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js').then(r => {
-    r.addEventListener('updatefound', () => { const w = r.installing; w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) toast('Update ready — close and reopen the app to use it.'); }); });
-  }).catch(() => {});
-  // warm the text reader in the background on first visit so it works offline later
-  addEventListener('load', () => setTimeout(() => { if (navigator.onLine && !store.get('ctc_warm', false)) fetch('eng.traineddata.gz').then(r => { if (r.ok) store.set('ctc_warm', true); }).catch(() => {}); }, 4000));
+  navigator.serviceWorker.register('sw.js').then(r => { r.addEventListener('updatefound', () => { const w = r.installing; w && w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) toast('Update ready — close and reopen the app to use it.'); }); }); }).catch(() => {});
 }
 
 $('optPhoto').checked = $('defPhoto').checked; $('optQueue').checked = $('defQueue').checked;
-netUI(); setupNote(); refreshMail(); go(1);
+netUI(); setupNote(); evUI(); $('cEvent').value = curEvent; refreshMsgs(); go(1); queueUI(); badges();
+if (snaps.some(s => s.status === 'new')) processQueue();
 if (location.hash === '#contacts') show('contacts');
+if (contacts.some(isDue)) setTimeout(() => toast(`${contacts.filter(isDue).length} follow-up(s) due — see Contacts.`), 800);
 })();
