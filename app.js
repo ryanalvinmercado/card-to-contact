@@ -1,7 +1,7 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -423,12 +423,13 @@ async function sendShare(item, st) { // copy address, then share sheet with my .
   const r = await shareFiles([myFile()], item.subject, item.body);
   if (r === true) { status(st, `Shared. If your email app didn't fill "To", paste ${item.to} (already copied).`, 'ok'); return true; }
   if (r === 'cancel') { status(st, ''); return false; }
-  status(st, 'This browser can\'t attach files when sharing — use "Open email app" and attach your card from More → My QR code → Save my .vcf.', 'bad'); return false;
+  fallbackMail(item); status(st, 'Your card was saved to Downloads and your email app opened — tap the paperclip and attach the .vcf from Downloads.', 'ok'); return false;
 }
 function mailtoHref(item) {
   const me = getMine(), sig = '\n\n— My contact —\n' + [[me.prefix, me.first, me.last].filter(Boolean).join(' ') + (me.suffix ? ', ' + me.suffix : ''), me.title, me.company, me.mobile, me.email, me.website].filter(Boolean).join('\n');
   return 'mailto:' + encodeURIComponent(item.to) + '?subject=' + encodeURIComponent(item.subject) + '&body=' + encodeURIComponent(item.body + (me.mobile && item.body.includes(me.mobile) || me.email && item.body.includes(me.email) ? '' : sig));
 }
+function fallbackMail(item) { const me = getMine(); download(vcfBlob(vcard(me)), fileName(me, 'My contact')); setTimeout(() => { location.href = mailtoHref(item); }, 600); }
 function markSent(item, how) { item.sent = Date.now(); item.how = how; saveO(); const e = contacts.find(x => x.id === item.cid); if (e) mark(e, 'emailed', how); else logAct('emailed', { id: null, who: item.who }, how); }
 const wizItem = () => { if (!commit()) return null; const e = cur(); const it = { to: $('mTo').value.trim(), subject: $('mSub').value, body: $('mBody').value, cid: e.id, who: e.who }; return it; };
 $('btnShareMail').addEventListener('click', async () => { const it = wizItem(); if (!it) return; if (await sendShare(it, 'st4')) { const q = outbox.find(o => o.cid === it.cid && !o.sent); if (q) markSent(q, 'share'); else markSent(Object.assign(it, { id: newId(), created: Date.now() }), 'share'); } });
@@ -458,9 +459,9 @@ function outItem(o) {
   ed.append(lt, ls, lb, sv);
   const st = el('div', null, 'status');
   const a = el('div', null, 'acts');
-  const s1 = el('button', 'Send with my card…', 'pri');
+  const s1 = el('button', 'Send with my card attached', 'pri');
   s1.onclick = async () => { const ok = await sendShareEl(o, st); if (ok) { markSent(o, 'share'); renderOutbox(); toast('Marked as sent.'); } };
-  const s2 = el('button', 'Open email app'); s2.addEventListener('click', () => { if (!okMail(o.to)) { st.textContent = 'Add a valid email address (Edit).'; st.className = 'status bad'; return; } location.href = mailtoHref(o); st.textContent = 'After you press Send, tap "Mark as sent".'; st.className = 'status ok'; });
+  const s2 = el('button', 'Email without the card'); s2.addEventListener('click', () => { if (!okMail(o.to)) { st.textContent = 'Add a valid email address (Edit).'; st.className = 'status bad'; return; } location.href = mailtoHref(o); st.textContent = 'This opens without your card attached. After you press Send, tap "Mark as sent".'; st.className = 'status ok'; });
   const s3 = el('button', 'Mark as sent'); s3.addEventListener('click', () => { markSent(o, 'manual'); renderOutbox(); });
   const s4 = el('button', 'Edit'); s4.addEventListener('click', () => { ed.hidden = !ed.hidden; });
   const s5 = el('button', 'Remove', 'del'); s5.addEventListener('click', () => { outbox = outbox.filter(x => x !== o); saveO(); renderOutbox(); });
@@ -472,7 +473,7 @@ async function sendShareEl(item, stEl) {
   try { await navigator.clipboard.writeText(item.to); } catch (e) {}
   const r = await shareFiles([myFile()], item.subject, item.body);
   if (r === true) return true;
-  if (r !== 'cancel') { stEl.textContent = 'This browser can\'t attach files when sharing — use "Open email app".'; stEl.className = 'status bad'; }
+  if (r !== 'cancel') { fallbackMail(item); stEl.textContent = 'Your card was saved to Downloads and your email app opened — attach the .vcf with the paperclip, send, then tap "Mark as sent".'; stEl.className = 'status ok'; }
   return false;
 }
 
