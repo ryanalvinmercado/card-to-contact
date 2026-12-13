@@ -1,7 +1,7 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -211,7 +211,7 @@ function splitName(raw) {
   const tc = w => (w === w.toUpperCase() && w.replace(/[^\p{L}]/gu, '').length > 2 && !/^(II|III|IV)$/.test(w)) ? w.charAt(0) + w.slice(1).toLowerCase() : w;
   let w = s.split(' ').filter(Boolean).map(x => x.split('-').map(tc).join('-'));
   const suf = []; while (w.length > 1 && SUFFIX_TOK.test(w[w.length - 1])) suf.unshift(w.pop());
-  n.suffix = [...suf, ...sx].join(', ').replace(/^(jr|sr)$/i, x => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase() + '.');
+  n.suffix = [...suf, ...sx].map(x => /^(jr|sr)\.?$/i.test(x) ? x.charAt(0).toUpperCase() + x.charAt(1).toLowerCase() + '.' : x).join(', ');
   if (n._lastFirst) { const lw = n._lastFirst.split(' ').map(tc); n.last = lw.join(' '); w = w.slice(0, w.length - lw.length); }
   if (!n.last) {
     if (w.length === 1) { n.first = w[0]; return clean(n); }
@@ -369,11 +369,15 @@ const eventsWithContacts = () => uniqEvents(contacts.flatMap(e => e.events)).sor
 const allEvents = () => uniqEvents([curEvent, ...contacts.flatMap(e => e.events)]);
 function canonEvent(name) { const k = evKey(name); if (!k) return ''; return contacts.flatMap(e => e.events).find(x => evKey(x) === k) || (evKey(curEvent) === k ? tidyEv(curEvent) : tidyEv(name)); }
 const hasEvent = (e, name) => e.events.some(x => evKey(x) === evKey(name));
-function normalizeEvents() { // one spelling per event (the most used), no repeats on a contact
+function normalizeEvents() { // one spelling per event (the most used), and only one event per contact
   const count = new Map(), best = new Map();
   contacts.forEach(e => e.events.forEach(x => { const k = evKey(x), t = tidyEv(x); if (!k) return; const c = (count.get(k + '|' + t) || 0) + 1; count.set(k + '|' + t, c); if (!best.has(k) || c > count.get(k + '|' + best.get(k))) best.set(k, t); }));
   let changed = false;
-  contacts.forEach(e => { const nx = uniqEvents(e.events.map(x => best.get(evKey(x)) || x)); if (JSON.stringify(nx) !== JSON.stringify(e.events)) { e.events = nx; changed = true; } });
+  contacts.forEach(e => {
+    let nx = uniqEvents(e.events.map(x => best.get(evKey(x)) || x));
+    if (nx.length > 1) { const older = nx.slice(0, -1); nx = nx.slice(-1); const note = 'Also met at: ' + older.join(', '); if (!(e.c.notes || '').includes(note)) e.c.notes = [e.c.notes, note].filter(Boolean).join(' — '); }
+    if (JSON.stringify(nx) !== JSON.stringify(e.events)) { e.events = nx; changed = true; }
+  });
   if (curEvent && best.has(evKey(curEvent))) { curEvent = best.get(evKey(curEvent)); store.set('ctc_event', curEvent); }
   if (changed) store.set('ctc_contacts', contacts);
 }
@@ -425,7 +429,7 @@ function commit() {
   const ev = canonEvent($('cEvent').value); let e = cur(); const now = Date.now();
   if (!e && !dupDecided) { const d = findDup(c); if (d) { dupOf = d; $('dupTxt').textContent = `${d.who}${d.c.company ? ' (' + d.c.company + ')' : ''} is already in your contacts${d.events.length ? ' — met at ' + d.events.join(', ') : ''}. Same person?`; $('dup').hidden = false; go(2); return false; } }
   if (!e) { e = { id: newId(), c, who: whoOf(c), done: [], src, created: now, updated: now, photo: !!curPhoto, tags: [...curTags], events: ev ? [ev] : [], followUp: null, followDone: false }; contacts.unshift(e); curId = e.id; if (curPhoto) idb.photos.set(e.id, curPhoto); saveC(); logAct('added', e, [src, ev].filter(Boolean).join(' · ')); }
-  else { const ch = JSON.stringify(e.c) !== JSON.stringify(c) || JSON.stringify(e.tags) !== JSON.stringify(curTags) || (ev && !hasEvent(e, ev)); e.c = c; e.who = whoOf(c); e.tags = [...curTags]; if (ev && !hasEvent(e, ev)) e.events.push(ev); e.updated = now; if (curPhoto && !e.photo) { e.photo = true; idb.photos.set(e.id, curPhoto); } saveC(); if (ch) logAct('edited', e); }
+  else { const ch = JSON.stringify(e.c) !== JSON.stringify(c) || JSON.stringify(e.tags) !== JSON.stringify(curTags) || evKey(ev) !== evKey(e.events[0] || ''); e.c = c; e.who = whoOf(c); e.tags = [...curTags]; e.events = ev ? [ev] : []; e.updated = now; if (curPhoto && !e.photo) { e.photo = true; idb.photos.set(e.id, curPhoto); } saveC(); if (ch) logAct('edited', e); }
   if (curSnap) { idb.snaps.del(curSnap.id); snaps = snaps.filter(s => s.id !== curSnap.id); curSnap = null; saveS(); $('snapBar').hidden = true; }
   $('dup').hidden = true; setEditing(null); status('st2', ''); return true;
 }
@@ -435,7 +439,7 @@ $('btnMerge').addEventListener('click', () => {
   const old = Object.assign({}, d.c), moved = [];
   F.forEach(([k]) => { if (!c[k]) return; if (!d.c[k]) d.c[k] = c[k]; else if (k === 'notes') { if (!d.c.notes.includes(c.notes)) d.c.notes += ' — ' + c.notes; } else if (d.c[k] !== c[k] && ['title', 'company', 'mobile', 'phone', 'email', 'address'].includes(k)) { moved.push(`Previous ${k}: ${old[k]}`); d.c[k] = c[k]; } });
   if (moved.length) d.c.notes = [d.c.notes, moved.join('; ')].filter(Boolean).join(' — ');
-  d.tags = [...new Set([...d.tags, ...curTags])]; if (ev && !hasEvent(d, ev)) d.events.push(ev);
+  d.tags = [...new Set([...d.tags, ...curTags])]; if (ev && !hasEvent(d, ev)) { if (d.events[0]) d.c.notes = [d.c.notes, 'Also met at: ' + d.events[0]].filter(Boolean).join(' — '); d.events = [ev]; }
   d.who = whoOf(d.c); d.updated = Date.now(); if (curPhoto && !d.photo) { d.photo = true; idb.photos.set(d.id, curPhoto); }
   saveC(); logAct('merged', d, ev); curId = d.id; dupOf = null; $('dup').hidden = true;
   if (curSnap) { idb.snaps.del(curSnap.id); snaps = snaps.filter(s => s.id !== curSnap.id); curSnap = null; saveS(); $('snapBar').hidden = true; }
@@ -551,7 +555,7 @@ function openPaste(fromReview) {
   if (step !== 1) go(1);
   $('pastePanel').hidden = false; $('pasteIn').focus();
   $('pasteHint').textContent = fromReview ? 'Paste the text from your photo — it will replace the details read so far (event, tags and notes stay).' : 'In Gallery, open the card photo, tap the T icon → Select all → Copy. Then paste it here.';
-  $('wizScroll').scrollTop = $('pastePanel').offsetTop - 20;
+  $('wizScroll').scrollTop = 0;
 }
 $('btnPaste').addEventListener('click', () => openPaste(false));
 $('btnPaste2').addEventListener('click', () => openPaste(true));
@@ -577,6 +581,7 @@ function usePasted(text, how) {
   go(2);
 }
 $('pasteGo').addEventListener('click', () => usePasted($('pasteIn').value));
+$('pasteIn').addEventListener('paste', () => setTimeout(() => { const v = $('pasteIn').value.trim(); if (v.length > 8) usePasted(v); }, 60));
 // Text shared into the app from another app's Share menu (installed app only)
 (() => { const u = new URL(location.href); const t = u.searchParams.get('text') || u.searchParams.get('title'); if (!t) return;
   history.replaceState(null, '', location.pathname);
@@ -767,6 +772,23 @@ function renderContacts() {
   const unsaved = rows.filter(e => !e.done.includes('downloaded') && !e.done.includes('shared'));
   if (unsaved.length && !selMode) { const b = el('div', null, 'banner'); b.append(el('span', `${unsaved.length} ${fEv || fTg || $('q').value ? 'shown ' : ''}not on your phone yet`)); const x = el('button', 'Save all new', 'pri'); x.addEventListener('click', () => saveAll(unsaved)); b.append(x); ban.append(b); }
   if (backupDue() && !selMode) { const b = el('div', null, 'banner warn'); b.append(el('span', lastBackup ? `Last backup ${ago(lastBackup)}` : 'You haven\'t backed up yet — a lost phone means lost contacts.')); const x = el('button', 'Back up'); x.addEventListener('click', () => { show('more'); morePane('sync'); }); b.append(x); ban.append(b); }
+  if (fEv && !selMode) {
+    const box = el('div', null, 'panel'); box.style.cssText = 'margin-bottom:10px;display:grid;gap:8px';
+    const n = contacts.filter(e => hasEvent(e, fEv)).length;
+    box.append(el('b', `${fEv} · ${n} contact${n === 1 ? '' : 's'}`));
+    const row = el('div', null, 'acts'), inp = el('input'); inp.type = 'text'; inp.value = fEv; inp.setAttribute('aria-label', 'New event name');
+    const go2 = el('button', 'Rename event', 'pri');
+    go2.addEventListener('click', () => {
+      const nn = tidyEv(inp.value); if (!nn || nn === fEv) return;
+      const target = contacts.flatMap(e => e.events).find(x => evKey(x) === evKey(nn) && evKey(x) !== evKey(fEv)) || nn; // joins an existing event if the name matches
+      let k = 0; contacts.forEach(e => { if (hasEvent(e, fEv)) { e.events = [target]; e.updated = Date.now(); k++; } });
+      snaps.forEach(sn => { if (evKey(sn.event) === evKey(fEv)) sn.event = target; }); saveS();
+      if (evKey(curEvent) === evKey(fEv)) { curEvent = target; store.set('ctc_event', curEvent); evUI(); }
+      saveC(); logAct('edited', null, `Event "${fEv}" renamed to "${target}" (${k})`); toast(`Renamed for ${k} contact${k === 1 ? '' : 's'}.`);
+      fEv = target; renderContacts();
+    });
+    row.append(inp, go2); box.append(row); ban.append(box);
+  }
   if (rows.length && (fEv || fTg) && !selMode) { const b = el('div', null, 'acts'); b.style.marginBottom = '10px'; const x = el('button', `Save these ${rows.length} to phone (.vcf)`); x.addEventListener('click', () => saveAll(rows)); b.append(x); ban.append(b); }
   list.textContent = '';
   if (!rows.length) { list.append(el('li', contacts.length ? (sortK === 'due' ? 'No follow-ups scheduled.' : 'No match.') : 'No contacts yet. Scan a card or tap + New.', 'empty')); return; }
@@ -827,7 +849,7 @@ async function renderDetail(e) {
   fu.append(seg);
   if (e.followUp && !e.followDone) { const a = el('div', null, 'acts'); a.style.marginTop = '8px'; const done = el('button', 'Mark followed up', 'pri'); done.addEventListener('click', () => { e.followDone = true; e.updated = Date.now(); saveC(); logAct('followdone', e); renderDetail(e); }); const cal = el('button', 'Add to calendar'); cal.addEventListener('click', async () => { const w = await saveOut(new Blob([icsFor(e)], { type: 'text/calendar' }), 'Follow up ' + e.who.replace(/[^\p{L}\p{N} ]/gu, '') + '.ics', 'reminders'); st.textContent = `Saved to ${w} — open it to add the reminder to your calendar.`; st.className = 'status ok'; }); a.append(done, cal); fu.append(a); }
   const dl = el('dl'); F.forEach(([k, l]) => { if (c[k]) dl.append(el('dt', l.split(' (')[0]), el('dd', c[k])); });
-  dl.append(el('dt', 'Met at'), el('dd', e.events.join(', ') || '—'), el('dt', 'Tags'), el('dd', e.tags.join(', ') || '—'), el('dt', 'Source'), el('dd', e.src || '—'), el('dt', 'Done'), el('dd', e.done.map(k => KIND[k] || k).join(', ') || 'Nothing yet'), el('dt', 'Added'), el('dd', new Date(e.created || Date.now()).toLocaleString()));
+  dl.append(el('dt', 'Event'), el('dd', e.events[0] || '—'), el('dt', 'Tags'), el('dd', e.tags.join(', ') || '—'), el('dt', 'Source'), el('dd', e.src || '—'), el('dt', 'Done'), el('dd', e.done.map(k => KIND[k] || k).join(', ') || 'Nothing yet'), el('dt', 'Added'), el('dd', new Date(e.created || Date.now()).toLocaleString()));
   const acts = el('div', null, 'acts');
   const ed = el('button', 'Edit', 'pri'); ed.addEventListener('click', () => { fillForm(c, e); curId = e.id; src = e.src; curPhoto = ph; setEditing(e); setOCR([]); show('scan'); go(2); });
 
@@ -956,9 +978,10 @@ async function mergeBackup(b) {
     const e = contacts.find(y => y.id === x.id), pd = x.photoData;
     const cl = { id: S(x.id), c: Object.fromEntries(F.map(([k]) => [k, S(x.c[k])])), done: arr(x.done), src: S(x.src || 'Imported'), created: +x.created || Date.now(), updated: +x.updated || 0, photo: !!(x.photo || pd), tags: arr(x.tags), events: arr(x.events).length ? arr(x.events) : (x.event ? [S(x.event)] : []), followUp: +x.followUp || null, followDone: !!x.followDone };
     cl.who = whoOf(cl.c);
+    cl.events = cl.events.slice(-1);
     if (!e) { contacts.push(cl); added++; if (pd) await idb.photos.set(cl.id, pd); }
-    else if (cl.updated > (e.updated || 0)) { cl.done = [...new Set([...e.done, ...cl.done])]; cl.tags = [...new Set([...e.tags, ...cl.tags])]; cl.events = [...new Set([...e.events, ...cl.events])]; cl.photo = e.photo || cl.photo; Object.assign(e, cl); updated++; if (pd) await idb.photos.set(e.id, pd); }
-    else { e.done = [...new Set([...e.done, ...cl.done])]; e.tags = [...new Set([...e.tags, ...cl.tags])]; e.events = [...new Set([...e.events, ...cl.events])]; same++; }
+    else if (cl.updated > (e.updated || 0)) { cl.done = [...new Set([...e.done, ...cl.done])]; cl.tags = [...new Set([...e.tags, ...cl.tags])]; cl.events = cl.events.slice(-1); cl.photo = e.photo || cl.photo; Object.assign(e, cl); updated++; if (pd) await idb.photos.set(e.id, pd); }
+    else { e.done = [...new Set([...e.done, ...cl.done])]; e.tags = [...new Set([...e.tags, ...cl.tags])]; same++; }
   }
   contacts.sort((a, b) => (b.updated || 0) - (a.updated || 0));
   const key = a => a.ts + '|' + a.kind + '|' + (a.id || '') + '|' + (a.note || '');
@@ -991,6 +1014,12 @@ async function renderInstall() {
   add('Contacts', String(contacts.length)); add('Photos to review', String(snaps.length)); add('Version', APP_VERSION);
 }
 $('btnPersist').addEventListener('click', async () => { try { const ok = navigator.storage && navigator.storage.persist && await navigator.storage.persist(); status('stI', ok ? 'Your data is protected from automatic clean-up.' : 'The browser didn\'t allow it yet — installing the app usually helps. Keep backups too.', ok ? 'ok' : 'bad'); renderInstall(); } catch (e) { status('stI', 'Not supported here — keep backups.', 'bad'); } });
+$('btnForce').addEventListener('click', async () => {
+  if (!navigator.onLine) return status('stI', 'You need signal to update.', 'bad');
+  status('stI', 'Updating…');
+  try { const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (r) await r.update(); for (const k of await caches.keys()) if (k.startsWith('ctc-')) await caches.delete(k); } catch (e) {}
+  location.reload();
+});
 $('btnUpdate').addEventListener('click', async () => { if (!navigator.onLine) return status('stI', 'You\'re offline — check again when online.', 'bad'); const r = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (!r) return status('stI', 'Offline mode isn\'t set up yet — reload once.', 'bad'); await r.update(); status('stI', r.installing || r.waiting ? 'Update found — close and reopen the app.' : 'You have the latest version.', 'ok'); });
 
 /* ---------- danger zone ---------- */
@@ -1008,7 +1037,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 }
 
 $('optPhoto').checked = $('defPhoto').checked; $('optQueue').checked = $('defQueue').checked;
-netUI(); setupNote(); evUI(); $('cEvent').value = curEvent; refreshMsgs(); go(1); queueUI(); badges();
+$('ver').textContent = 'v' + APP_VERSION; netUI(); setupNote(); evUI(); $('cEvent').value = curEvent; refreshMsgs(); go(1); queueUI(); badges();
 if (snaps.some(s => s.status === 'new')) processQueue();
 if (location.hash === '#contacts') show('contacts');
 if (contacts.some(isDue)) setTimeout(() => toast(`${contacts.filter(isDue).length} follow-up(s) due — see Contacts.`), 800);

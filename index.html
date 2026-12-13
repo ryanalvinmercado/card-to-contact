@@ -77,7 +77,7 @@ textarea{resize:vertical;line-height:1.45}
 </style>
 </head>
 <body>
-<header><div class="in"><h1>Card to Contact</h1><span class="net" id="net">Online</span></div></header>
+<header><div class="in"><h1>Card to Contact <small id="ver" style="font-size:11px;font-weight:500;opacity:.75"></small></h1><span class="net" id="net">Online</span></div></header>
 
 <main>
 <style>
@@ -126,6 +126,16 @@ input[type=file]{display:none}
         <datalist id="evList"></datalist>
         <div class="acts"><button class="pri" id="evSave">Use for new contacts</button><button id="evClear">No event</button></div>
       </div>
+      <div class="panel" id="pastePanel" hidden style="margin-top:12px;display:grid;gap:8px">
+        <b>Paste the card's text</b>
+        <p class="hint" id="pasteHint" style="margin:0"></p>
+        <textarea id="pasteIn" rows="6" placeholder="Long-press here → Paste. The details fill in by themselves."></textarea>
+        <div class="acts"><button class="pri" id="pasteGo">Fill in the details</button><button id="pasteClip">Paste from clipboard</button><button id="pasteClose">Close</button></div>
+        <div class="status" id="stP"></div>
+        <details><summary style="min-height:40px;display:flex;align-items:center;color:var(--blue2);font-weight:600">How to copy the text on a Samsung</summary>
+          <ol class="howto" style="font-size:14px"><li>Take the card photo with the Camera (or use the one you just took).</li><li>Open it in <b>Gallery</b> and tap the yellow <b>T</b> icon.</li><li>Tap <b>Select all</b> → <b>Copy</b>.</li><li>Come back here and paste.</li></ol>
+        </details>
+      </div>
       <div class="banner warn" id="queueBar" hidden><span id="queueTxt"></span><button class="pri" id="btnReviewQ">Review now</button></div>
       <h2 id="capTitle">Capture the card</h2>
       <p class="sub" id="capSub">Business card, contact QR code, name tag or email signature. Works offline.</p>
@@ -137,16 +147,6 @@ input[type=file]{display:none}
       <div class="prog" id="prog" hidden><i id="progBar"></i></div>
       <label class="chk" style="border:0"><input type="checkbox" id="quick"> Quick-snap: just take photos now, review them later</label>
       <div class="acts"><button class="pri" id="btnCam">Take photo</button><button id="btnUp">Upload photos</button><button id="btnPaste">Paste text</button></div>
-      <div class="panel" id="pastePanel" hidden style="margin-top:12px;display:grid;gap:8px">
-        <b>Paste the card's text</b>
-        <p class="hint" id="pasteHint" style="margin:0"></p>
-        <textarea id="pasteIn" rows="7" placeholder="Long-press here and tap Paste"></textarea>
-        <div class="acts"><button class="pri" id="pasteGo">Fill in the details</button><button id="pasteClip">Paste from clipboard</button><button id="pasteClose">Close</button></div>
-        <div class="status" id="stP"></div>
-        <details><summary style="min-height:40px;display:flex;align-items:center;color:var(--blue2);font-weight:600">How to copy the text on a Samsung</summary>
-          <ol class="howto" style="font-size:14px"><li>Take the card photo with the Camera (or use the one you just took).</li><li>Open it in <b>Gallery</b> and tap the yellow <b>T</b> icon.</li><li>Tap <b>Select all</b> → <b>Copy</b> — or <b>Share</b> → <b>Card2Contact</b> to skip pasting.</li><li>Come back here and paste.</li></ol>
-        </details>
-      </div>
       <input type="file" id="fCam" accept="image/*" capture="environment"><input type="file" id="fUp" accept="image/*" multiple>
       <div class="status" id="st1"></div>
     </div>
@@ -162,7 +162,7 @@ input[type=file]{display:none}
       <p class="sub">Fix anything read wrong. Tap a line under "Scanned text" to put it in a field.</p>
       <button id="btnPaste2" style="width:100%;margin-bottom:12px">Paste better text from the photo</button>
       <div class="grid" id="fields"></div>
-      <div class="sec">Event</div>
+      <div class="sec">Event (one per contact)</div>
       <input type="text" id="cEvent" list="evList" placeholder="Where you met">
       <div class="sec">Tags</div>
       <div class="chips" id="tagChips"></div>
@@ -381,7 +381,7 @@ ol.howto{margin:0;padding-left:20px;display:grid;gap:6px;font-size:15px}
         <div class="panel"><h3 id="insTitle">Add to your home screen</h3><div id="insBody"></div>
           <button class="pri" id="btnInstall" hidden style="margin-top:10px;width:100%">Install app</button></div>
         <div class="panel"><h3>Offline status</h3><dl class="kv" id="offKv"></dl>
-          <div class="acts" style="margin-top:10px"><button id="btnPersist">Keep my data safe</button><button id="btnUpdate">Check for update</button></div>
+          <div class="acts" style="margin-top:10px"><button id="btnPersist">Keep my data safe</button><button id="btnUpdate">Check for update</button><button class="pri" id="btnForce">Update now</button></div>
           <div class="status" id="stI"></div></div>
       </div>
     </div>
