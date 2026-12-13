@@ -282,6 +282,7 @@ ol.howto{margin:0;padding-left:20px;display:grid;gap:6px;font-size:15px}
       <button data-p="qr">My QR code<span>Let people scan your card</span></button>
       <button data-p="me">My details<span>Name, title, number, email</span></button>
       <button data-p="tpl">Messages<span>Text and email templates, privacy line</span></button>
+      <button data-p="loc">Save location<span id="locMenu">Where files go</span></button>
       <button data-p="sync">Backup &amp; sync<span id="bkState">Export, import, sync with Claude</span></button>
       <button data-p="install">Install &amp; offline<span>Home screen and storage</span></button>
       <button data-p="danger">Danger zone<span>Delete everything</span></button>
@@ -319,6 +320,23 @@ ol.howto{margin:0;padding-left:20px;display:grid;gap:6px;font-size:15px}
           <label class="chk"><input type="checkbox" id="defPhoto"> Use the card photo as contact picture by default</label>
         </div>
         <button id="btnReset">Restore default messages</button>
+      </div>
+    </div>
+
+    <div class="pane" data-pane="loc" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div style="display:grid;gap:14px">
+        <div class="panel"><h3>Save files to</h3>
+          <dl class="kv" style="margin-bottom:10px"><dt>Folder</dt><dd id="locNow"></dd><dt>Permission</dt><dd id="locPerm"></dd></dl>
+          <div id="locControls" style="display:grid;gap:8px">
+            <div class="acts"><button class="pri" id="btnLocPick">Choose folder</button><button id="btnLocReset">Use Downloads again</button></div>
+            <label class="chk"><input type="checkbox" id="locSubs"> Sort into subfolders — each event's contacts in its own folder, plus Backups, Exports and Reminders</label>
+            <button id="btnLocTest">Save a test file</button>
+            <p class="hint">On Android you can't pick the Download folder itself: in the picker, open Download, tap ⋮ → New folder (e.g. "Card2Contact"), open it, then tap "Use this folder" → Allow.</p>
+          </div>
+          <p class="hint" id="locUnsupported">This browser can't save into a chosen folder (iPhones and Chrome older than version 132). Files go to your normal Downloads folder.</p>
+          <div class="status" id="stL"></div>
+        </div>
       </div>
     </div>
 

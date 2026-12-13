@@ -1,7 +1,7 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -18,10 +18,10 @@ const ago = t => { const d = Math.floor((startOfDay() - startOfDay(t)) / DAY); r
 /* ---------- IndexedDB: card photos + quick-snap queue ---------- */
 const idb = (() => {
   let p;
-  const open = () => p || (p = new Promise((res, rej) => { const r = indexedDB.open('ctc', 2); r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos'); if (!db.objectStoreNames.contains('snaps')) db.createObjectStore('snaps'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+  const open = () => p || (p = new Promise((res, rej) => { const r = indexedDB.open('ctc', 3); r.onupgradeneeded = () => { const db = r.result; ['photos', 'snaps', 'kv'].forEach(n => { if (!db.objectStoreNames.contains(n)) db.createObjectStore(n); }); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
   const tx = (st, mode, fn) => open().then(db => new Promise((res, rej) => { const t = db.transaction(st, mode); const r = fn(t.objectStore(st)); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }));
   const api = st => ({ get: k => tx(st, 'readonly', s => s.get(k)).catch(() => null), set: (k, v) => tx(st, 'readwrite', s => s.put(v, k)).catch(() => {}), del: k => tx(st, 'readwrite', s => s.delete(k)).catch(() => {}), clear: () => tx(st, 'readwrite', s => s.clear()).catch(() => {}) });
-  return { photos: api('photos'), snaps: api('snaps') };
+  return { photos: api('photos'), snaps: api('snaps'), kv: api('kv') };
 })();
 
 /* ---------- fields & settings ---------- */
@@ -99,6 +99,35 @@ const vcOf = (e, photo) => vcard(e.c, { tags: e.tags, events: e.events, note: 'A
 const fileName = (c, fb) => (([c.first, c.last].filter(Boolean).join(' ') || c.company || fb).replace(/[^\p{L}\p{N} _.-]/gu, '').trim().replace(/\s+/g, ' ') || fb) + '.vcf';
 const vcfBlob = t => new Blob([t], { type: 'text/vcard' });
 function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
+/* ---------- save location (File System Access: Chrome on Android 132+, desktop Chrome) ---------- */
+const fsOK = typeof window.showDirectoryPicker === 'function';
+let dirHandle = null;
+const SUBS = { contacts: 'Contacts', backups: 'Backups', exports: 'Exports', reminders: 'Reminders', mine: '' };
+const safePart = s => String(s || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+async function dirPerm(h, ask) { const o = { mode: 'readwrite' }; try { if ((await h.queryPermission(o)) === 'granted') return true; return ask ? (await h.requestPermission(o)) === 'granted' : false; } catch (e) { return false; } }
+async function uniqueName(dir, name) {
+  const m = name.match(/^(.*?)(\.[^.]+)?$/), base = m[1], ext = m[2] || '';
+  for (let i = 1; i < 100; i++) { const n = i === 1 ? name : `${base} (${i})${ext}`; try { await dir.getFileHandle(n); } catch (e) { return n; } }
+  return `${base} ${Date.now()}${ext}`;
+}
+// Saves into the chosen folder (sorted into a subfolder if switched on); falls back to the normal download.
+async function saveOut(blob, name, kind, eventName) {
+  if (dirHandle) {
+    try {
+      if (await dirPerm(dirHandle, true)) {
+        let d = dirHandle, path = dirHandle.name;
+        if (store.get('ctc_subdirs', true)) {
+          const parts = kind === 'contacts' && eventName ? [safePart(eventName)] : SUBS[kind] ? [SUBS[kind]] : [];
+          for (const p of parts) { d = await d.getDirectoryHandle(p, { create: true }); path += '/' + p; }
+        }
+        const n = await uniqueName(d, name), fh = await d.getFileHandle(n, { create: true }), w = await fh.createWritable();
+        await w.write(blob); await w.close();
+        return path + '/' + n;
+      }
+    } catch (e) { console.warn('folder save failed', e); toast('Couldn\'t save to your folder — saved to Downloads instead.'); }
+  }
+  download(blob, name); return 'Downloads/' + name;
+}
 async function shareFiles(files, title, text) {
   if (!navigator.canShare || !navigator.canShare({ files })) return false;
   try { await navigator.share({ files, title, text }); return true; }
@@ -527,9 +556,9 @@ async function photoFor(e) { return e && e.photo ? await idb.photos.get(e.id) : 
 async function doSave() {
   if (!commit()) return go(2);
   const e = cur(), photo = $('optPhoto').checked ? (curPhoto || await photoFor(e)) : null;
-  download(vcfBlob(vcOf(e, photo)), fileName(e.c, 'Contact'));
+  const where = await saveOut(vcfBlob(vcOf(e, photo)), fileName(e.c, 'Contact'), 'contacts', e.events[e.events.length - 1]);
   mark(e, 'downloaded'); applyFollowUp(e);
-  status('st3', `Saved ${fileName(e.c, 'Contact')} — tap the download, then Add to contacts.`, 'ok');
+  status('st3', `Saved to ${where} — open it, then Add to contacts.`, 'ok');
   if ($('optQueue').checked && okMail(e.c.email)) queueFor(e, true);
   setTimeout(() => go(4), 900);
 }
@@ -598,16 +627,17 @@ async function emailWithCard(item) { // Android won't share .vcf from web apps: 
   const r = await shareFiles([myFile()], item.subject, item.body);
   if (r === true) { copy(item.to); return 'shared'; }
   if (r === 'cancel') return 'cancel';
-  const me = getMine(); download(vcfBlob(vcard(me)), fileName(me, 'My contact'));
+  const me = getMine(); lastMine = await saveOut(vcfBlob(vcard(me)), fileName(me, 'My contact'), 'mine');
   setTimeout(() => { location.href = mailtoHref(item); }, 700); return 'mailto';
 }
+let lastMine = 'Downloads';
 function markSent(item, how) { item.sent = Date.now(); item.how = how; saveO(); const e = contacts.find(x => x.id === item.cid); if (e) mark(e, 'emailed', how); else logAct('emailed', { id: null, who: item.who }, how); }
 $('btnShareMail').addEventListener('click', async () => {
   if (!commit()) return go(2); const to = $('mTo').value.trim(); if (!okMail(to)) return status('st4', 'Enter a valid email address first.', 'bad');
   const item = queueFor(cur(), true); item.to = to; item.subject = $('mSub').value; item.body = $('mBody').value; saveO();
   const r = await emailWithCard(item);
   if (r === 'shared') { markSent(item, 'share'); status('st4', 'Shared — pick your email app and paste their address if needed.', 'ok'); }
-  else if (r === 'mailto') status('st4', 'Your card is in Downloads and your email app is open — tap 📎, attach it, Send. Then mark it sent in Outbox.', 'ok');
+  else if (r === 'mailto') status('st4', `Your card is saved in ${lastMine.replace(/\/[^/]*$/, '')} and your email app is open — tap 📎, attach it from there, Send. Then mark it sent in Outbox.`, 'ok');
 });
 $('btnQueue').addEventListener('click', () => { if (!commit()) return; if (!okMail($('mTo').value.trim())) return status('st4', 'Enter a valid email address first.', 'bad'); queueFor(cur()); status('st4', 'Waiting in Outbox.', 'ok'); });
 $('btnMyQR').addEventListener('click', () => { show('more'); morePane('qr'); });
@@ -631,7 +661,7 @@ function outItem(o) {
   ed.append(lt, ls, lb, sv);
   const st = el('div', null, 'status'), a = el('div', null, 'acts');
   const s1 = el('button', 'Email with my card', 'pri');
-  s1.addEventListener('click', async () => { if (!okMail(o.to)) { st.textContent = 'Add a valid email address (Edit).'; st.className = 'status bad'; return; } const r = await emailWithCard(o); if (r === 'shared') { markSent(o, 'share'); renderOutbox(); toast('Marked as sent.'); } else if (r === 'mailto') { st.textContent = 'Card saved to Downloads — in your email tap 📎, attach it, Send, then "Mark as sent".'; st.className = 'status ok'; } });
+  s1.addEventListener('click', async () => { if (!okMail(o.to)) { st.textContent = 'Add a valid email address (Edit).'; st.className = 'status bad'; return; } const r = await emailWithCard(o); if (r === 'shared') { markSent(o, 'share'); renderOutbox(); toast('Marked as sent.'); } else if (r === 'mailto') { st.textContent = `Card saved in ${lastMine.replace(/\/[^/]*$/, '')} — in your email tap 📎, attach it, Send, then "Mark as sent".`; st.className = 'status ok'; } });
   const s3 = el('button', 'Mark as sent'); s3.addEventListener('click', () => { markSent(o, 'manual'); renderOutbox(); });
   const s4 = el('button', 'Edit'); s4.addEventListener('click', () => { ed.hidden = !ed.hidden; });
   const s5 = el('button', 'Remove', 'del'); s5.addEventListener('click', () => { outbox = outbox.filter(x => x !== o); saveO(); renderOutbox(); });
@@ -687,10 +717,10 @@ async function saveAll(list) {
   if (!list.length) return;
   let t = ''; for (const e of list) t += vcOf(e, $('defPhoto').checked ? await photoFor(e) : null);
   const label = fEv || fTg || 'contacts';
-  download(vcfBlob(t), `${label.replace(/[^\p{L}\p{N} _.-]/gu, '').trim() || 'contacts'} (${list.length}).vcf`);
+  const where = await saveOut(vcfBlob(t), `${label.replace(/[^\p{L}\p{N} _.-]/gu, '').trim() || 'contacts'} (${list.length}).vcf`, 'contacts', fEv);
   list.forEach(e => { if (!e.done.includes('downloaded')) e.done.push('downloaded'); e.updated = e.updated || Date.now(); });
   saveC(); logAct('downloaded', null, `${list.length} contact${list.length === 1 ? "" : "s"} at once${fEv ? ' · ' + fEv : ''}`);
-  toast(`Open the file and choose Import / Add all — ${list.length} contacts.`); renderContacts();
+  toast(`Saved to ${where} — open it and choose Import / Add all (${list.length}).`); renderContacts();
 }
 function icsFor(e) {
   const p = n => String(n).padStart(2, '0'), d = new Date(e.followUp), ds = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`, e2 = new Date(e.followUp + DAY), de = `${e2.getFullYear()}${p(e2.getMonth() + 1)}${p(e2.getDate())}`;
@@ -713,12 +743,12 @@ async function renderDetail(e) {
   const seg = el('div', null, 'seg');
   [[1, 'Tomorrow'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '1 month']].forEach(([n, l]) => { const b = el('button', l); b.addEventListener('click', () => { e.followUp = startOfDay() + n * DAY + 9 * 3600000; e.followDone = false; e.updated = Date.now(); saveC(); logAct('followup', e, fmtDate(e.followUp)); renderDetail(e); }); seg.append(b); });
   fu.append(seg);
-  if (e.followUp && !e.followDone) { const a = el('div', null, 'acts'); a.style.marginTop = '8px'; const done = el('button', 'Mark followed up', 'pri'); done.addEventListener('click', () => { e.followDone = true; e.updated = Date.now(); saveC(); logAct('followdone', e); renderDetail(e); }); const cal = el('button', 'Add to calendar'); cal.addEventListener('click', () => { download(new Blob([icsFor(e)], { type: 'text/calendar' }), 'Follow up ' + e.who.replace(/[^\p{L}\p{N} ]/gu, '') + '.ics'); st.textContent = 'Open the downloaded file to add the reminder to your calendar.'; st.className = 'status ok'; }); a.append(done, cal); fu.append(a); }
+  if (e.followUp && !e.followDone) { const a = el('div', null, 'acts'); a.style.marginTop = '8px'; const done = el('button', 'Mark followed up', 'pri'); done.addEventListener('click', () => { e.followDone = true; e.updated = Date.now(); saveC(); logAct('followdone', e); renderDetail(e); }); const cal = el('button', 'Add to calendar'); cal.addEventListener('click', async () => { const w = await saveOut(new Blob([icsFor(e)], { type: 'text/calendar' }), 'Follow up ' + e.who.replace(/[^\p{L}\p{N} ]/gu, '') + '.ics', 'reminders'); st.textContent = `Saved to ${w} — open it to add the reminder to your calendar.`; st.className = 'status ok'; }); a.append(done, cal); fu.append(a); }
   const dl = el('dl'); F.forEach(([k, l]) => { if (c[k]) dl.append(el('dt', l.split(' (')[0]), el('dd', c[k])); });
   dl.append(el('dt', 'Met at'), el('dd', e.events.join(', ') || '—'), el('dt', 'Tags'), el('dd', e.tags.join(', ') || '—'), el('dt', 'Source'), el('dd', e.src || '—'), el('dt', 'Done'), el('dd', e.done.map(k => KIND[k] || k).join(', ') || 'Nothing yet'), el('dt', 'Added'), el('dd', new Date(e.created || Date.now()).toLocaleString()));
   const acts = el('div', null, 'acts');
   const ed = el('button', 'Edit', 'pri'); ed.addEventListener('click', () => { fillForm(c, e); curId = e.id; src = e.src; curPhoto = ph; setEditing(e); setOCR([]); show('scan'); go(2); });
-  const sv = el('button', 'Save to phone'); sv.addEventListener('click', () => { download(vcfBlob(vcOf(e, $('defPhoto').checked ? ph : null)), fileName(c, 'Contact')); mark(e, 'downloaded'); st.textContent = 'Saved — tap the download, then Add to contacts.'; st.className = 'status ok'; });
+  const sv = el('button', 'Save to phone'); sv.addEventListener('click', async () => { const w = await saveOut(vcfBlob(vcOf(e, $('defPhoto').checked ? ph : null)), fileName(c, 'Contact'), 'contacts', e.events[e.events.length - 1]); mark(e, 'downloaded'); st.textContent = `Saved to ${w} — open it, then Add to contacts.`; st.className = 'status ok'; });
   const fw = el('button', 'Follow up…'); fw.addEventListener('click', () => { fillForm(c, e); curId = e.id; curPhoto = ph; show('scan'); go(4); });
   acts.append(ed, sv, fw);
   const num = c.mobile || c.phone;
@@ -757,8 +787,8 @@ function renderActs() {
 /* ---------- more ---------- */
 function morePane(p) {
   $('moreMenu').hidden = !!p; document.querySelectorAll('.pane').forEach(x => x.hidden = x.dataset.pane !== p);
-  $('mTitle').textContent = p ? ({ qr: 'My QR code', me: 'My details', tpl: 'Messages', sync: 'Backup & sync', install: 'Install & offline', danger: 'Danger zone' })[p] : 'More';
-  if (p === 'qr') drawMyQR(); if (p === 'install') renderInstall(); if (p === 'sync') renderBk();
+  $('mTitle').textContent = p ? ({ qr: 'My QR code', me: 'My details', tpl: 'Messages', loc: 'Save location', sync: 'Backup & sync', install: 'Install & offline', danger: 'Danger zone' })[p] : 'More';
+  if (p === 'qr') drawMyQR(); if (p === 'install') renderInstall(); if (p === 'sync') renderBk(); if (p === 'loc') renderLoc();
   $('v-more').querySelector('.scroll').scrollTop = 0; badges();
 }
 $('moreMenu').addEventListener('click', e => { const b = e.target.closest('button[data-p]'); if (b) morePane(b.dataset.p); });
@@ -769,11 +799,30 @@ function drawMyQR() {
   try { const qr = qrcode(0, 'M'); qr.addData(vcard(me), 'Byte'); qr.make(); box.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 2, scalable: true }); }
   catch (e) { box.textContent = 'Your details are too long for one QR code — shorten the address or title.'; }
 }
-$('btnMyVcf').addEventListener('click', () => { const me = getMine(); download(vcfBlob(vcard(me)), fileName(me, 'My contact')); });
+$('btnMyVcf').addEventListener('click', async () => { const me = getMine(); toast('Saved to ' + await saveOut(vcfBlob(vcard(me)), fileName(me, 'My contact'), 'mine')); });
 M.forEach(([k]) => $('m_' + k).addEventListener('input', () => { store.set('ctc_mine', getMine()); setupNote(); refreshMsgs(); }));
 function setupNote() { const me = getMine(); $('setup').hidden = !!(me.first && (me.email || me.mobile)); }
 $('btnSetup').addEventListener('click', () => { show('more'); morePane('me'); });
 $('btnReset').addEventListener('click', () => { TPL.forEach(([id, k, d]) => { $(id).value = d; store.set(k, d); }); mailEdited = smsEdited = false; refreshMsgs(); toast('Default messages restored.'); });
+
+/* ---------- save location pane ---------- */
+async function renderLoc() {
+  $('locNow').textContent = dirHandle ? dirHandle.name : 'Downloads (phone default)'; $('locMenu').textContent = dirHandle ? 'Folder: ' + dirHandle.name : 'Downloads';
+  $('btnLocReset').hidden = !dirHandle; $('locSubs').checked = store.get('ctc_subdirs', true);
+  $('locUnsupported').hidden = fsOK; $('locControls').hidden = !fsOK;
+  $('locPerm').textContent = dirHandle ? ((await dirPerm(dirHandle, false)) ? 'Allowed' : 'Will ask the next time something is saved') : '—';
+}
+$('btnLocPick').addEventListener('click', async () => {
+  try {
+    const h = await window.showDirectoryPicker({ id: 'card2contact', mode: 'readwrite', startIn: 'downloads' });
+    if (!(await dirPerm(h, true))) return status('stL', 'The app wasn\'t allowed to save there. Try again and tap Allow.', 'bad');
+    dirHandle = h; await idb.kv.set('dir', h); status('stL', `Files will be saved in "${h.name}".`, 'ok'); renderLoc();
+  } catch (e) { if (e.name !== 'AbortError') status('stL', 'That folder can\'t be used (' + (e.message || e.name) + '). On Android, make a new folder inside Download and pick that one.', 'bad'); }
+});
+$('btnLocReset').addEventListener('click', async () => { dirHandle = null; await idb.kv.del('dir'); status('stL', 'Back to the normal Downloads folder.', 'ok'); renderLoc(); });
+$('locSubs').addEventListener('change', () => store.set('ctc_subdirs', $('locSubs').checked));
+$('btnLocTest').addEventListener('click', async () => { const w = await saveOut(new Blob(['Card to Contact can save here.\n'], { type: 'text/plain' }), 'Card2Contact test.txt', 'exports'); status('stL', 'Test file saved to ' + w + '. You can delete it.', 'ok'); });
+idb.kv.get('dir').then(h => { if (h && typeof h.queryPermission === 'function') dirHandle = h; $('locMenu').textContent = dirHandle ? 'Folder: ' + dirHandle.name : 'Downloads'; });
 
 /* ---------- backup & sync ---------- */
 function renderBk() { const kv = $('bkKv'); kv.textContent = ''; kv.append(el('dt', 'Last backup'), el('dd', lastBackup ? new Date(lastBackup).toLocaleString() + ' (' + ago(lastBackup) + ')' : 'Never'), el('dt', 'Contacts'), el('dd', String(contacts.length)), el('dt', 'Changed since'), el('dd', changedSince > lastBackup ? 'Yes' : 'No')); }
@@ -784,12 +833,12 @@ async function buildBackup() {
 }
 const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; };
 function backedUp(how) { lastBackup = Date.now(); store.set('ctc_lastBackup', lastBackup); logAct('exported', null, contacts.length + ' contacts · ' + how); badges(); renderBk(); }
-$('btnExport').addEventListener('click', async () => { const b = await buildBackup(); download(new Blob([JSON.stringify(b)], { type: 'application/json' }), `card-to-contact-backup_${stamp()}.json`); backedUp('file'); status('stB', `Backup saved to Downloads (${contacts.length} contacts). Copy it somewhere safe, like Drive.`, 'ok'); });
+$('btnExport').addEventListener('click', async () => { const b = await buildBackup(); const w = await saveOut(new Blob([JSON.stringify(b)], { type: 'application/json' }), `card-to-contact-backup_${stamp()}.json`, 'backups'); backedUp('file'); status('stB', `Backup saved to ${w} (${contacts.length} contacts). Keep a copy somewhere safe too, like Drive.`, 'ok'); });
 $('btnExportShare').addEventListener('click', async () => {
   const b = await buildBackup(), name = `card-to-contact-backup_${stamp()}.txt`; // .txt: Android allows sharing text files, not .json
   const r = await shareFiles([new File([JSON.stringify(b)], name, { type: 'text/plain' })], 'Card to Contact backup');
   if (r === true) { backedUp('shared'); status('stB', 'Backup shared. Choose Drive to keep it safe.', 'ok'); }
-  else if (r === false) { download(new Blob([JSON.stringify(b)], { type: 'text/plain' }), name); backedUp('file'); status('stB', 'Sharing isn\'t available — the backup was saved to Downloads instead.', 'ok'); }
+  else if (r === false) { const w = await saveOut(new Blob([JSON.stringify(b)], { type: 'text/plain' }), name, 'backups'); backedUp('file'); status('stB', `Sharing isn't available — the backup was saved to ${w} instead.`, 'ok'); }
 });
 $('btnImport').addEventListener('click', () => $('fImport').click());
 $('fImport').addEventListener('change', async ev => {
@@ -828,7 +877,7 @@ async function mergeBackup(b) {
   return { added, updated, same, acts: na, out: no };
 }
 $('btnAllVcf').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const f0 = fEv, t0 = fTg; fEv = fTg = ''; saveAll(contacts.slice()); fEv = f0; fTg = t0; });
-$('btnCsv').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const q = v => '"' + String(v || '').replace(/"/g, '""') + '"'; const head = F.map(([, l]) => q(l.split(' (')[0])).concat(['Met at', 'Tags', 'Follow up', 'Source', 'Added'].map(q)).join(','); const rows = contacts.map(e => F.map(([k]) => q(e.c[k])).concat(q(e.events.join('; ')), q(e.tags.join('; ')), q(e.followUp && !e.followDone ? new Date(e.followUp).toLocaleDateString() : ''), q(e.src), q(new Date(e.created).toLocaleString())).join(',')); download(new Blob(['\ufeff' + [head, ...rows].join('\r\n')], { type: 'text/csv' }), `Contacts_${stamp()}.csv`); });
+$('btnCsv').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const q = v => '"' + String(v || '').replace(/"/g, '""') + '"'; const head = F.map(([, l]) => q(l.split(' (')[0])).concat(['Met at', 'Tags', 'Follow up', 'Source', 'Added'].map(q)).join(','); const rows = contacts.map(e => F.map(([k]) => q(e.c[k])).concat(q(e.events.join('; ')), q(e.tags.join('; ')), q(e.followUp && !e.followDone ? new Date(e.followUp).toLocaleDateString() : ''), q(e.src), q(new Date(e.created).toLocaleString())).join(',')); saveOut(new Blob(['\ufeff' + [head, ...rows].join('\r\n')], { type: 'text/csv' }), `Contacts_${stamp()}.csv`, 'exports').then(w => toast('Saved to ' + w)); });
 
 /* ---------- install & offline ---------- */
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
