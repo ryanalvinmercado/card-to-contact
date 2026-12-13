@@ -1,7 +1,7 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -359,13 +359,30 @@ function show(v) {
 $('tabs').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) show(b.dataset.v); });
 
 /* ---------- event ---------- */
-const allEvents = () => [...new Set([curEvent, ...contacts.flatMap(e => e.events)].filter(Boolean))];
+// Event names that match apart from capital letters and extra spaces are one event.
+const evKey = s => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+const tidyEv = s => String(s || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+function uniqEvents(list) { const m = new Map(); list.forEach(x => { const k = evKey(x); if (k && !m.has(k)) m.set(k, tidyEv(x)); }); return [...m.values()]; }
+// Events that have at least one contact (for filters); plus the current event (for suggestions).
+const eventsWithContacts = () => uniqEvents(contacts.flatMap(e => e.events)).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+const allEvents = () => uniqEvents([curEvent, ...contacts.flatMap(e => e.events)]);
+function canonEvent(name) { const k = evKey(name); if (!k) return ''; return contacts.flatMap(e => e.events).find(x => evKey(x) === k) || (evKey(curEvent) === k ? tidyEv(curEvent) : tidyEv(name)); }
+const hasEvent = (e, name) => e.events.some(x => evKey(x) === evKey(name));
+function normalizeEvents() { // one spelling per event (the most used), no repeats on a contact
+  const count = new Map(), best = new Map();
+  contacts.forEach(e => e.events.forEach(x => { const k = evKey(x), t = tidyEv(x); if (!k) return; const c = (count.get(k + '|' + t) || 0) + 1; count.set(k + '|' + t, c); if (!best.has(k) || c > count.get(k + '|' + best.get(k))) best.set(k, t); }));
+  let changed = false;
+  contacts.forEach(e => { const nx = uniqEvents(e.events.map(x => best.get(evKey(x)) || x)); if (JSON.stringify(nx) !== JSON.stringify(e.events)) { e.events = nx; changed = true; } });
+  if (curEvent && best.has(evKey(curEvent))) { curEvent = best.get(evKey(curEvent)); store.set('ctc_event', curEvent); }
+  if (changed) store.set('ctc_contacts', contacts);
+}
+normalizeEvents();
 function evUI() {
   $('evName').textContent = curEvent || 'none'; $('btnEv').textContent = curEvent ? 'Change' : 'Set event';
   const dl = $('evList'); dl.textContent = ''; allEvents().forEach(v => { const o = el('option'); o.value = v; dl.append(o); });
 }
 $('btnEv').addEventListener('click', () => { $('evEdit').hidden = !$('evEdit').hidden; $('evIn').value = curEvent; if (!$('evEdit').hidden) $('evIn').focus(); });
-$('evSave').addEventListener('click', () => { curEvent = $('evIn').value.trim(); store.set('ctc_event', curEvent); $('evEdit').hidden = true; evUI(); if (!curId) $('cEvent').value = curEvent; toast(curEvent ? 'New contacts will be tagged "' + curEvent + '".' : 'No event set.'); });
+$('evSave').addEventListener('click', () => { curEvent = canonEvent($('evIn').value); store.set('ctc_event', curEvent); $('evEdit').hidden = true; evUI(); if (!curId) $('cEvent').value = curEvent; toast(curEvent ? 'New contacts will be tagged "' + curEvent + '".' : 'No event set.'); });
 $('evClear').addEventListener('click', () => { curEvent = ''; store.set('ctc_event', ''); $('evEdit').hidden = true; evUI(); if (!curId) $('cEvent').value = ''; });
 
 /* ---------- tags ---------- */
@@ -404,20 +421,20 @@ function findDup(c, selfId) {
 function commit() {
   const c = getC();
   if (!hasAny(c)) { status('st2', 'Add at least a name, company, email or number first.', 'bad'); return false; }
-  const ev = $('cEvent').value.trim(); let e = cur(); const now = Date.now();
+  const ev = canonEvent($('cEvent').value); let e = cur(); const now = Date.now();
   if (!e && !dupDecided) { const d = findDup(c); if (d) { dupOf = d; $('dupTxt').textContent = `${d.who}${d.c.company ? ' (' + d.c.company + ')' : ''} is already in your contacts${d.events.length ? ' — met at ' + d.events.join(', ') : ''}. Same person?`; $('dup').hidden = false; go(2); return false; } }
   if (!e) { e = { id: newId(), c, who: whoOf(c), done: [], src, created: now, updated: now, photo: !!curPhoto, tags: [...curTags], events: ev ? [ev] : [], followUp: null, followDone: false }; contacts.unshift(e); curId = e.id; if (curPhoto) idb.photos.set(e.id, curPhoto); saveC(); logAct('added', e, [src, ev].filter(Boolean).join(' · ')); }
-  else { const ch = JSON.stringify(e.c) !== JSON.stringify(c) || JSON.stringify(e.tags) !== JSON.stringify(curTags) || (ev && !e.events.includes(ev)); e.c = c; e.who = whoOf(c); e.tags = [...curTags]; if (ev && !e.events.includes(ev)) e.events.push(ev); e.updated = now; if (curPhoto && !e.photo) { e.photo = true; idb.photos.set(e.id, curPhoto); } saveC(); if (ch) logAct('edited', e); }
+  else { const ch = JSON.stringify(e.c) !== JSON.stringify(c) || JSON.stringify(e.tags) !== JSON.stringify(curTags) || (ev && !hasEvent(e, ev)); e.c = c; e.who = whoOf(c); e.tags = [...curTags]; if (ev && !hasEvent(e, ev)) e.events.push(ev); e.updated = now; if (curPhoto && !e.photo) { e.photo = true; idb.photos.set(e.id, curPhoto); } saveC(); if (ch) logAct('edited', e); }
   if (curSnap) { idb.snaps.del(curSnap.id); snaps = snaps.filter(s => s.id !== curSnap.id); curSnap = null; saveS(); $('snapBar').hidden = true; }
   $('dup').hidden = true; setEditing(null); status('st2', ''); return true;
 }
 $('btnKeepBoth').addEventListener('click', () => { dupDecided = true; $('dup').hidden = true; if (commit()) go(3); });
 $('btnMerge').addEventListener('click', () => {
-  const d = dupOf, c = getC(), ev = $('cEvent').value.trim(); if (!d) return;
+  const d = dupOf, c = getC(), ev = canonEvent($('cEvent').value); if (!d) return;
   const old = Object.assign({}, d.c), moved = [];
   F.forEach(([k]) => { if (!c[k]) return; if (!d.c[k]) d.c[k] = c[k]; else if (k === 'notes') { if (!d.c.notes.includes(c.notes)) d.c.notes += ' — ' + c.notes; } else if (d.c[k] !== c[k] && ['title', 'company', 'mobile', 'phone', 'email', 'address'].includes(k)) { moved.push(`Previous ${k}: ${old[k]}`); d.c[k] = c[k]; } });
   if (moved.length) d.c.notes = [d.c.notes, moved.join('; ')].filter(Boolean).join(' — ');
-  d.tags = [...new Set([...d.tags, ...curTags])]; if (ev && !d.events.includes(ev)) d.events.push(ev);
+  d.tags = [...new Set([...d.tags, ...curTags])]; if (ev && !hasEvent(d, ev)) d.events.push(ev);
   d.who = whoOf(d.c); d.updated = Date.now(); if (curPhoto && !d.photo) { d.photo = true; idb.photos.set(d.id, curPhoto); }
   saveC(); logAct('merged', d, ev); curId = d.id; dupOf = null; $('dup').hidden = true;
   if (curSnap) { idb.snaps.del(curSnap.id); snaps = snaps.filter(s => s.id !== curSnap.id); curSnap = null; saveS(); $('snapBar').hidden = true; }
@@ -679,7 +696,7 @@ $('btnAdd').addEventListener('click', () => { resetWizard(); show('scan'); go(2)
 function fillSelect(sel, label, items, val) { sel.textContent = ''; const o = el('option', label); o.value = ''; sel.append(o); items.forEach(v => { const x = el('option', v); x.value = v; sel.append(x); }); sel.value = items.includes(val) ? val : ''; }
 const visibleRows = () => {
   const q = $('q').value.trim().toLowerCase();
-  let rows = contacts.filter(e => (!q || [e.who, ...Object.values(e.c), ...e.tags, ...e.events].join(' ').toLowerCase().includes(q)) && (!fEv || e.events.includes(fEv)) && (!fTg || e.tags.includes(fTg)));
+  let rows = contacts.filter(e => (!q || [e.who, ...Object.values(e.c), ...e.tags, ...e.events].join(' ').toLowerCase().includes(q)) && (!fEv || hasEvent(e, fEv)) && (!fTg || e.tags.includes(fTg)));
   const cmp = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' });
   if (sortK === 'name') rows.sort((a, b) => cmp(a.c.last || a.who, b.c.last || b.who) || cmp(a.who, b.who));
   else if (sortK === 'company') rows.sort((a, b) => cmp(a.c.company || '~', b.c.company || '~') || cmp(a.who, b.who));
@@ -692,7 +709,7 @@ function renderContacts() {
   [...$('sortSeg').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.k === sortK));
   if (openC) { const e = contacts.find(x => x.id === openC); if (e) { list.hidden = true; ban.hidden = true; det.hidden = false; $('cTools').hidden = true; $('btnAdd').hidden = true; $('btnSel').hidden = true; $('cTitle').textContent = 'Contact'; renderDetail(e); return; } openC = null; }
   list.hidden = false; ban.hidden = false; det.hidden = true; $('cTools').hidden = !contacts.length; $('btnAdd').hidden = selMode; $('btnSel').hidden = !contacts.length; $('btnSel').textContent = selMode ? 'Cancel' : 'Select'; $('cTitle').textContent = selMode ? 'Select contacts' : 'Contacts';
-  fillSelect($('fEvent'), 'All events', allEvents(), fEv); fEv = $('fEvent').value;
+  fillSelect($('fEvent'), 'All events', eventsWithContacts(), fEv); fEv = $('fEvent').value;
   fillSelect($('fTag'), 'All tags', [...new Set(contacts.flatMap(e => e.tags))].sort(), fTg); fTg = $('fTag').value;
   ban.textContent = '';
   if (selMode) {
@@ -909,7 +926,7 @@ async function mergeBackup(b) {
   (Array.isArray(b.acts) ? b.acts : []).forEach(a => { if (a && a.ts && a.kind && !seen.has(key(a))) { acts.push({ ts: +a.ts, kind: S(a.kind), id: a.id ? S(a.id) : null, who: S(a.who), note: S(a.note) }); seen.add(key(a)); na++; } });
   acts.sort((p, q) => q.ts - p.ts); acts = acts.slice(0, 1500);
   let no = 0; (Array.isArray(b.outbox) ? b.outbox : []).forEach(o => { if (o && o.id && !outbox.some(x => x.id === o.id)) { outbox.push({ id: S(o.id), cid: S(o.cid), who: S(o.who), to: S(o.to), subject: S(o.subject), body: S(o.body), created: +o.created || Date.now(), sent: o.sent ? +o.sent : null }); no++; } });
-  saveC(); saveO(); store.set('ctc_acts', acts); logAct('imported', null, `${added} new, ${updated} updated`);
+  normalizeEvents(); saveC(); saveO(); store.set('ctc_acts', acts); logAct('imported', null, `${added} new, ${updated} updated`);
   return { added, updated, same, acts: na, out: no };
 }
 $('btnEachVcf').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); saveEach(contacts.slice()); });
