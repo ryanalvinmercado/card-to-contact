@@ -1,5 +1,5 @@
 /* Card to Contact — offline cache. Bump VERSION when files change. */
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 const CACHE = 'ctc-' + VERSION;
 const CORE = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'maskable-512.png', 'apple-touch-icon.png',
   'qrcode.js', 'qrcode_UTF8.js', 'jsQR.js', 'tesseract.min.js', 'worker.min.js'];

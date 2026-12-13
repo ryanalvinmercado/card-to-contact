@@ -1,7 +1,7 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -350,7 +350,7 @@ function show(v) {
   view = v;
   ['scan', 'contacts', 'outbox', 'activity', 'more'].forEach(x => $('v-' + x).hidden = x !== v);
   [...$('tabs').children].forEach(b => b.setAttribute('aria-current', b.dataset.v === v ? 'page' : 'false'));
-  if (v === 'contacts') { openC = null; renderContacts(); }
+  if (v === 'contacts') { openC = null; renderContacts(); } else { selMode = false; sel.clear(); }
   if (v === 'outbox') renderOutbox();
   if (v === 'activity') renderActs();
   if (v === 'more') morePane(null);
@@ -669,7 +669,8 @@ function outItem(o) {
 }
 
 /* ---------- contacts tab ---------- */
-let openC = null, sortK = store.get('ctc_sort', 'recent'), fEv = '', fTg = '';
+let openC = null, sortK = store.get('ctc_sort', 'recent'), fEv = '', fTg = '', selMode = false, sel = new Set();
+$('btnSel').addEventListener('click', () => { selMode = !selMode; sel.clear(); renderContacts(); });
 $('q').addEventListener('input', renderContacts);
 $('sortSeg').addEventListener('click', e => { const b = e.target.closest('button[data-k]'); if (!b) return; sortK = b.dataset.k; store.set('ctc_sort', sortK); renderContacts(); });
 $('fEvent').addEventListener('change', () => { fEv = $('fEvent').value; renderContacts(); });
@@ -689,18 +690,28 @@ const visibleRows = () => {
 function renderContacts() {
   const list = $('cList'), det = $('cDet'), ban = $('cBanners');
   [...$('sortSeg').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.k === sortK));
-  if (openC) { const e = contacts.find(x => x.id === openC); if (e) { list.hidden = true; ban.hidden = true; det.hidden = false; $('cTools').hidden = true; $('btnAdd').hidden = true; $('cTitle').textContent = 'Contact'; renderDetail(e); return; } openC = null; }
-  list.hidden = false; ban.hidden = false; det.hidden = true; $('cTools').hidden = !contacts.length; $('btnAdd').hidden = false; $('cTitle').textContent = 'Contacts';
+  if (openC) { const e = contacts.find(x => x.id === openC); if (e) { list.hidden = true; ban.hidden = true; det.hidden = false; $('cTools').hidden = true; $('btnAdd').hidden = true; $('btnSel').hidden = true; $('cTitle').textContent = 'Contact'; renderDetail(e); return; } openC = null; }
+  list.hidden = false; ban.hidden = false; det.hidden = true; $('cTools').hidden = !contacts.length; $('btnAdd').hidden = selMode; $('btnSel').hidden = !contacts.length; $('btnSel').textContent = selMode ? 'Cancel' : 'Select'; $('cTitle').textContent = selMode ? 'Select contacts' : 'Contacts';
   fillSelect($('fEvent'), 'All events', allEvents(), fEv); fEv = $('fEvent').value;
   fillSelect($('fTag'), 'All tags', [...new Set(contacts.flatMap(e => e.tags))].sort(), fTg); fTg = $('fTag').value;
   ban.textContent = '';
-  const due = contacts.filter(isDue);
+  if (selMode) {
+    const rows0 = visibleRows(), chosen = contacts.filter(e => sel.has(e.id));
+    const bar = el('div', null, 'selbar'); bar.append(el('b', chosen.length ? `${chosen.length} selected` : 'Tap people to select them'));
+    const a = el('div', null, 'acts');
+    const all = el('button', rows0.every(e => sel.has(e.id)) && rows0.length ? 'Clear selection' : `Select all shown (${rows0.length})`);
+    all.addEventListener('click', () => { if (rows0.every(e => sel.has(e.id))) sel.clear(); else rows0.forEach(e => sel.add(e.id)); renderContacts(); });
+    const each = el('button', `One .vcf each (${chosen.length})`, 'pri'); each.disabled = !chosen.length; each.addEventListener('click', () => saveEach(chosen));
+    const one = el('button', `All in one .vcf (${chosen.length})`); one.disabled = !chosen.length; one.addEventListener('click', () => saveAll(chosen));
+    a.append(each, one, all); bar.append(a); ban.append(bar);
+  }
+  const due = selMode ? [] : contacts.filter(isDue);
   if (due.length && sortK !== 'due') { const b = el('div', null, 'banner warn'); b.append(el('span', `${due.length} follow-up${due.length > 1 ? 's' : ''} due`)); const x = el('button', 'Show', 'pri'); x.addEventListener('click', () => { sortK = 'due'; renderContacts(); }); b.append(x); ban.append(b); }
   const rows = visibleRows();
   const unsaved = rows.filter(e => !e.done.includes('downloaded') && !e.done.includes('shared'));
-  if (unsaved.length) { const b = el('div', null, 'banner'); b.append(el('span', `${unsaved.length} ${fEv || fTg || $('q').value ? 'shown ' : ''}not on your phone yet`)); const x = el('button', 'Save all new', 'pri'); x.addEventListener('click', () => saveAll(unsaved)); b.append(x); ban.append(b); }
-  if (backupDue()) { const b = el('div', null, 'banner warn'); b.append(el('span', lastBackup ? `Last backup ${ago(lastBackup)}` : 'You haven\'t backed up yet — a lost phone means lost contacts.')); const x = el('button', 'Back up'); x.addEventListener('click', () => { show('more'); morePane('sync'); }); b.append(x); ban.append(b); }
-  if (rows.length && (fEv || fTg)) { const b = el('div', null, 'acts'); b.style.marginBottom = '10px'; const x = el('button', `Save these ${rows.length} to phone (.vcf)`); x.addEventListener('click', () => saveAll(rows)); b.append(x); ban.append(b); }
+  if (unsaved.length && !selMode) { const b = el('div', null, 'banner'); b.append(el('span', `${unsaved.length} ${fEv || fTg || $('q').value ? 'shown ' : ''}not on your phone yet`)); const x = el('button', 'Save all new', 'pri'); x.addEventListener('click', () => saveAll(unsaved)); b.append(x); ban.append(b); }
+  if (backupDue() && !selMode) { const b = el('div', null, 'banner warn'); b.append(el('span', lastBackup ? `Last backup ${ago(lastBackup)}` : 'You haven\'t backed up yet — a lost phone means lost contacts.')); const x = el('button', 'Back up'); x.addEventListener('click', () => { show('more'); morePane('sync'); }); b.append(x); ban.append(b); }
+  if (rows.length && (fEv || fTg) && !selMode) { const b = el('div', null, 'acts'); b.style.marginBottom = '10px'; const x = el('button', `Save these ${rows.length} to phone (.vcf)`); x.addEventListener('click', () => saveAll(rows)); b.append(x); ban.append(b); }
   list.textContent = '';
   if (!rows.length) { list.append(el('li', contacts.length ? (sortK === 'due' ? 'No follow-ups scheduled.' : 'No match.') : 'No contacts yet. Scan a card or tap + New.', 'empty')); return; }
   rows.forEach(e => {
@@ -708,8 +719,10 @@ function renderContacts() {
     if (e.followUp && !e.followDone) { const p = el('span', (isDue(e) ? 'Due ' : '') + fmtDate(e.followUp), 'pill' + (isDue(e) ? ' due' : '')); p.style.display = 'inline-flex'; p.style.marginRight = '6px'; sub.append(p); }
     sub.append(document.createTextNode([e.c.company, e.events[e.events.length - 1], e.tags.slice(0, 2).join(', ')].filter(Boolean).join(' · ') || (e.done.length ? e.done.map(k => KIND[k]).join(' · ') : 'Not saved to phone yet')));
     t.append(el('b', e.who), sub);
-    b.append(av, t, el('i', '›')); avatarInto(av, e, e.c);
-    b.addEventListener('click', () => { openC = e.id; renderContacts(); });
+    const mk = selMode ? el('i', sel.has(e.id) ? '✓' : '', 'box' + (sel.has(e.id) ? ' on' : '')) : el('i', '›');
+    b.append(av, t, mk); avatarInto(av, e, e.c);
+    if (selMode) b.setAttribute('aria-pressed', sel.has(e.id));
+    b.addEventListener('click', () => { if (selMode) { sel.has(e.id) ? sel.delete(e.id) : sel.add(e.id); renderContacts(); } else { openC = e.id; renderContacts(); } });
     li.append(b); list.append(li);
   });
 }
@@ -720,7 +733,20 @@ async function saveAll(list) {
   const where = await saveOut(vcfBlob(t), `${label.replace(/[^\p{L}\p{N} _.-]/gu, '').trim() || 'contacts'} (${list.length}).vcf`, 'contacts', fEv);
   list.forEach(e => { if (!e.done.includes('downloaded')) e.done.push('downloaded'); e.updated = e.updated || Date.now(); });
   saveC(); logAct('downloaded', null, `${list.length} contact${list.length === 1 ? "" : "s"} at once${fEv ? ' · ' + fEv : ''}`);
-  toast(`Saved to ${where} — open it and choose Import / Add all (${list.length}).`); renderContacts();
+  toast(`Saved to ${where} — open it and choose Import / Add all (${list.length}).`); selMode = false; sel.clear(); if (view === 'contacts') renderContacts();
+}
+async function saveEach(list) {
+  if (!list.length) return;
+  if (!dirHandle && list.length > 1) toast('If Chrome asks "Download multiple files?", tap Allow.');
+  let n = 0, where = '';
+  for (const e of list) {
+    where = await saveOut(vcfBlob(vcOf(e, $('defPhoto').checked ? await photoFor(e) : null)), fileName(e.c, 'Contact'), 'contacts', e.events[e.events.length - 1]);
+    if (!e.done.includes('downloaded')) e.done.push('downloaded'); n++;
+    if (!dirHandle) await new Promise(r => setTimeout(r, 450)); // give the browser time between downloads
+  }
+  saveC(); logAct('downloaded', null, `${n} separate .vcf file${n === 1 ? '' : 's'}`);
+  toast(`Saved ${n} file${n === 1 ? '' : 's'} to ${where.replace(/\/[^/]*$/, '')}${store.get('ctc_subdirs', true) && dirHandle ? ' (sorted by event)' : ''}.`);
+  selMode = false; sel.clear(); if (view === 'contacts') renderContacts();
 }
 function icsFor(e) {
   const p = n => String(n).padStart(2, '0'), d = new Date(e.followUp), ds = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`, e2 = new Date(e.followUp + DAY), de = `${e2.getFullYear()}${p(e2.getMonth() + 1)}${p(e2.getDate())}`;
@@ -886,6 +912,7 @@ async function mergeBackup(b) {
   saveC(); saveO(); store.set('ctc_acts', acts); logAct('imported', null, `${added} new, ${updated} updated`);
   return { added, updated, same, acts: na, out: no };
 }
+$('btnEachVcf').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); saveEach(contacts.slice()); });
 $('btnAllVcf').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const f0 = fEv, t0 = fTg; fEv = fTg = ''; saveAll(contacts.slice()); fEv = f0; fTg = t0; });
 $('btnCsv').addEventListener('click', () => { if (!contacts.length) return toast('No contacts yet.'); const q = v => '"' + String(v || '').replace(/"/g, '""') + '"'; const head = F.map(([, l]) => q(l.split(' (')[0])).concat(['Met at', 'Tags', 'Follow up', 'Source', 'Added'].map(q)).join(','); const rows = contacts.map(e => F.map(([k]) => q(e.c[k])).concat(q(e.events.join('; ')), q(e.tags.join('; ')), q(e.followUp && !e.followDone ? new Date(e.followUp).toLocaleDateString() : ''), q(e.src), q(new Date(e.created).toLocaleString())).join(',')); saveOut(new Blob(['\ufeff' + [head, ...rows].join('\r\n')], { type: 'text/csv' }), `Contacts_${stamp()}.csv`, 'exports').then(w => toast('Saved to ' + w)); });
 
