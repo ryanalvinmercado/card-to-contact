@@ -1,7 +1,7 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -810,14 +810,24 @@ async function renderLoc() {
   $('locNow').textContent = dirHandle ? dirHandle.name : 'Downloads (phone default)'; $('locMenu').textContent = dirHandle ? 'Folder: ' + dirHandle.name : 'Downloads';
   $('btnLocReset').hidden = !dirHandle; $('locSubs').checked = store.get('ctc_subdirs', true);
   $('locUnsupported').hidden = fsOK; $('locControls').hidden = !fsOK;
+  const cv = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1]; $('locDiag').textContent = `Browser: ${/SamsungBrowser/.test(navigator.userAgent) ? 'Samsung Internet' : cv ? 'Chrome ' + cv : 'other'} · folder saving ${fsOK ? 'available' : 'not available'}`;
   $('locPerm').textContent = dirHandle ? ((await dirPerm(dirHandle, false)) ? 'Allowed' : 'Will ask the next time something is saved') : '—';
 }
 $('btnLocPick').addEventListener('click', async () => {
-  try {
-    const h = await window.showDirectoryPicker({ id: 'card2contact', mode: 'readwrite', startIn: 'downloads' });
-    if (!(await dirPerm(h, true))) return status('stL', 'The app wasn\'t allowed to save there. Try again and tap Allow.', 'bad');
-    dirHandle = h; await idb.kv.set('dir', h); status('stL', `Files will be saved in "${h.name}".`, 'ok'); renderLoc();
-  } catch (e) { if (e.name !== 'AbortError') status('stL', 'That folder can\'t be used (' + (e.message || e.name) + '). On Android, make a new folder inside Download and pick that one.', 'bad'); }
+  status('stL', 'Opening the folder chooser…');
+  // Some Android phones reject the extra options, so fall back to simpler calls.
+  const tries = [{ mode: 'readwrite' }, undefined, { id: 'card2contact', mode: 'readwrite', startIn: 'downloads' }];
+  let h = null, lastErr = null;
+  for (const o of tries) {
+    try { h = o ? await window.showDirectoryPicker(o) : await window.showDirectoryPicker(); break; }
+    catch (e) { lastErr = e; if (e.name === 'AbortError') break; }
+  }
+  if (!h) {
+    if (lastErr && lastErr.name === 'AbortError') return status('stL', 'No folder was picked. In the chooser, open the folder, then tap "Use this folder" at the bottom, then Allow.', 'bad');
+    return status('stL', 'This phone wouldn\'t open the folder chooser (' + (lastErr ? (lastErr.name + ': ' + lastErr.message) : 'unknown') + ').', 'bad');
+  }
+  if (!(await dirPerm(h, true))) return status('stL', 'The app wasn\'t allowed to save there. Try again and tap Allow.', 'bad');
+  dirHandle = h; await idb.kv.set('dir', h); status('stL', `Files will be saved in "${h.name}". Tap "Save a test file" to check.`, 'ok'); renderLoc();
 });
 $('btnLocReset').addEventListener('click', async () => { dirHandle = null; await idb.kv.del('dir'); status('stL', 'Back to the normal Downloads folder.', 'ok'); renderLoc(); });
 $('locSubs').addEventListener('change', () => store.set('ctc_subdirs', $('locSubs').checked));
