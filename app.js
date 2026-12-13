@@ -1,7 +1,7 @@
 /* Card to Contact — offline edition. Everything runs on the phone; nothing is sent anywhere by this app. */
 (() => {
 'use strict';
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -298,14 +298,63 @@ function parseCardText(text) {
 }
 
 /* ---------- one photo → contact details ---------- */
-function thumb(bmp, max = 640, q = .78) { const s = Math.min(1, max / Math.max(bmp.width, bmp.height)); const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height); return cv.toDataURL('image/jpeg', q); }
+function thumb(bmp, max = 1280, q = .8) { const s = Math.min(1, max / Math.max(bmp.width, bmp.height)); const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height); return cv.toDataURL('image/jpeg', q); }
 async function toBitmap(blob) { try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); } catch (e) { return await createImageBitmap(blob); } }
-async function analyze(blob, onStage) {
+/* ---------- AI reading (Claude via the user's own Anthropic API key) ---------- */
+const AI_MODELS = { fast: 'claude-haiku-5-5', best: 'claude-sonnet-5-5' };
+const aiKey = () => store.get('ctc_aikey', '');
+const aiOn = () => store.get('ctc_aion', true) && !!aiKey();
+const aiReady = () => aiOn() && navigator.onLine;
+const AI_PROMPT = `You read business cards, name tags, ID lanyards and email signatures, often from the Philippines. Extract the details of the main person in the image.
+Reply with ONLY one JSON object, no other text, with exactly these string keys:
+prefix, first, middle, last, suffix, title, company, mobile, phone, email, website, facebook, linkedin, address, notes
+Rules:
+- Use "" for anything not visible. Never invent details.
+- prefix: honorifics like Engr., Atty., Dr., Arch., Hon., Prof. suffix: Jr., Sr., III, and credentials like PhD, MBA, CPA, MS ECE.
+- Filipino names: "Ma." is part of the first name; a single letter like "B." is the middle initial; keep surname particles together (dela Cruz, de los Santos, San Jose).
+- mobile is a cellphone; phone is an office/landline. Write Philippine mobiles as +639XXXXXXXXX (0917... becomes +63917...). Keep landlines as printed, e.g. (054) 472-1234.
+- facebook and linkedin: the URL or handle as printed. website: the company site.
+- company: the organization's proper name (fix ALL-CAPS to normal capitalisation unless it is an acronym).
+- notes: anything useful left over — extra emails or numbers, Viber/WhatsApp/Telegram, fax, taglines, a second person on the card.`;
+function blobToB64(blob) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = () => rej(r.error); r.readAsDataURL(blob); }); }
+async function bmpToJpeg(bmp, max = 1568, q = .85) { const s = Math.min(1, max / Math.max(bmp.width, bmp.height)); const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * s); cv.height = Math.round(bmp.height * s); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height); return await new Promise(r => cv.toBlob(r, 'image/jpeg', q)); }
+async function callClaude(content, maxTokens = 900, timeoutMs = 30000) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', 'x-api-key': aiKey(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model: AI_MODELS[store.get('ctc_aimodel', 'fast')] || AI_MODELS.fast, max_tokens: maxTokens, messages: [{ role: 'user', content }] })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const m = (j.error && j.error.message) || ('HTTP ' + r.status); const err = new Error(r.status === 401 ? 'API key not accepted' : /credit|billing/i.test(m) ? 'No API credits left' : r.status === 429 || r.status === 529 ? 'AI is busy' : m); err.status = r.status; throw err; }
+    return (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+  } catch (e) { if (e.name === 'AbortError') throw new Error('Signal too slow'); if (e instanceof TypeError) throw new Error('No connection'); throw e; }
+  finally { clearTimeout(t); }
+}
+async function aiRead(bmp) {
+  const data = await blobToB64(await bmpToJpeg(bmp));
+  const txt = await callClaude([{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: AI_PROMPT }]);
+  const m = txt.match(/\{[\s\S]*\}/); if (!m) throw new Error('AI found no details');
+  const d = JSON.parse(m[0]), c = blank();
+  F.forEach(([k]) => { if (typeof d[k] === 'string') c[k] = d[k].trim(); });
+  ['mobile', 'phone'].forEach(k => { if (c[k] && isMobilePH(c[k])) c[k] = normPH(c[k]); });
+  if (!hasAny(c)) throw new Error('AI found no details');
+  return c;
+}
+let aiLastErr = '';
+async function analyze(blob, onStage, opts = {}) {
   const bmp = await toBitmap(blob);
   try {
     const photo = thumb(bmp);
     let qrText = ''; try { qrText = await findQR(bmp); } catch (e) {}
     if (qrText) { const q = parseQR(qrText); if (q) return { c: q.c, tags: q.tags, photo: q.photo || photo, lines: [], src: 'QR code' }; }
+    aiLastErr = '';
+    if (!opts.noAI && aiReady()) {
+      onStage && onStage('ai', qrText);
+      try { const c = await aiRead(bmp); if (qrText) c.notes = [c.notes, 'QR: ' + qrText.slice(0, 300)].filter(Boolean).join(' — '); return { c, tags: [], photo, lines: [], src: 'Photo (AI)' }; }
+      catch (e) { aiLastErr = e.message || String(e); onStage && onStage('aifail', aiLastErr); }
+    }
     onStage && onStage('ocr', qrText);
     const w = await getOCR();
     const { data } = await ocrLocked(() => w.recognize(prepForOCR(bmp)));
@@ -341,7 +390,7 @@ function badges() {
 
 /* ---------- online / offline ---------- */
 function netUI() { const on = navigator.onLine; $('net').textContent = on ? 'Online' : 'Offline'; $('net').classList.toggle('off', !on); if (view === 'outbox') renderOutbox(); if (step === 4) $('offNote').hidden = on; }
-addEventListener('online', () => { netUI(); const n = outbox.filter(o => !o.sent).length; if (n) toast(`Back online — ${n} email${n > 1 ? 's' : ''} waiting in Outbox.`); else if (backupDue()) toast('You\'re online — a good time to back up (More → Backup & sync).'); });
+addEventListener('online', () => { netUI(); if (aiReady() && snaps.some(x => x.result && x.result.src === 'Photo (on-device)' && !x.aiTried)) { toast('Back online — re-reading your quick-snaps with AI…'); processQueue(); } const n = outbox.filter(o => !o.sent).length; if (n) toast(`Back online — ${n} email${n > 1 ? 's' : ''} waiting in Outbox.`); else if (backupDue()) toast('You\'re online — a good time to back up (More → Backup & sync).'); });
 addEventListener('offline', netUI);
 
 /* ---------- tabs ---------- */
@@ -517,9 +566,10 @@ async function processQueue() {
   if (qRunning) return; qRunning = true;
   try {
     for (;;) {
+      if (aiReady()) snaps.forEach(x => { if (x.status === 'read' && x.result && x.result.src === 'Photo (on-device)' && !x.aiTried && (!curSnap || curSnap.id !== x.id)) x.status = 'new'; });
       const s = snaps.find(x => x.status === 'new'); if (!s) break;
       const blob = await idb.snaps.get(s.id); if (!blob) { snaps = snaps.filter(x => x !== s); saveS(); continue; }
-      try { const r = await analyze(blob); s.result = { c: r.c, tags: r.tags, lines: r.lines, src: r.src, photo: r.photo }; s.status = 'read'; }
+      try { const tryAI = aiReady(); const r = await analyze(blob); if (tryAI) s.aiTried = true; s.result = { c: r.c, tags: r.tags, lines: r.lines, src: r.src, photo: r.photo }; s.status = 'read'; }
       catch (e) { s.status = 'failed'; s.err = String(e.message || e); }
       saveS();
     }
@@ -554,12 +604,16 @@ async function handle(file) {
   try {
     $('prog').hidden = false; $('progBar').style.width = '3%';
     ocrLog = m => { if (m.status === 'recognizing text') $('progBar').style.width = Math.round(25 + m.progress * 75) + '%'; else if (/loading|initializ/.test(m.status)) { $('progBar').style.width = Math.round(3 + (m.progress || 0) * 20) + '%'; status('st1', 'Getting the text reader ready (first time takes a little longer)…'); } };
-    const r = await analyze(file, (stage, qr) => status('st1', qr ? 'The QR code isn\'t a contact — reading the card text…' : 'Reading the card text on your phone…'));
+    const r = await analyze(file, (stage, x) => {
+      if (stage === 'ai') { status('st1', 'Reading the card with AI…'); $('progBar').style.width = '40%'; }
+      else if (stage === 'aifail') status('st1', `AI reading didn't work (${x}) — reading on your phone instead…`);
+      else status('st1', x ? 'The QR code isn\'t a contact — reading the card text…' : 'Reading the card text on your phone…');
+    });
     $('progBar').style.width = '100%';
-    if (r.src !== 'QR code' && !r.lines.length) { status('st1', 'No text found — try a closer, sharper photo in good light, or type it in.', 'bad'); return; }
+    if (r.src === 'Photo (on-device)' && !r.lines.length) { status('st1', 'No text found — try a closer, sharper photo in good light, or type it in.', 'bad'); return; }
     fillForm(r.c); curTags = [...(r.tags || [])]; curPhoto = r.photo; src = r.src; setOCR(r.lines);
     const got = F.filter(([k]) => r.c[k]).length;
-    status('st1', ''); status('st2', r.src === 'QR code' ? 'Read from the QR code — check the details.' : `Found ${got} detail${got === 1 ? '' : 's'} — check them. Missing something? Tap it under "Scanned text".`, 'ok');
+    status('st1', ''); status('st2', r.src === 'QR code' ? 'Read from the QR code — check the details.' : r.src === 'Photo (AI)' ? `Read with AI: ${got} detail${got === 1 ? '' : 's'} — check them.` : `Read on your phone: ${got} detail${got === 1 ? '' : 's'}${aiLastErr ? ' (AI: ' + aiLastErr + ')' : ''}. Missing something? Tap it under "Scanned text".${aiOn() ? ' You can re-read with AI later from the contact\'s page.' : ''}`, 'ok');
     $('ocrBox').open = r.src !== 'QR code' && got < 5; go(2);
   } catch (e) { status('st1', 'Couldn\'t read the card (' + (e && e.message || e) + '). Try another photo or type it in.', 'bad'); }
   finally { busy = false; $('prog').hidden = true; ocrLog = null; }
@@ -791,9 +845,18 @@ async function renderDetail(e) {
   dl.append(el('dt', 'Met at'), el('dd', e.events.join(', ') || '—'), el('dt', 'Tags'), el('dd', e.tags.join(', ') || '—'), el('dt', 'Source'), el('dd', e.src || '—'), el('dt', 'Done'), el('dd', e.done.map(k => KIND[k] || k).join(', ') || 'Nothing yet'), el('dt', 'Added'), el('dd', new Date(e.created || Date.now()).toLocaleString()));
   const acts = el('div', null, 'acts');
   const ed = el('button', 'Edit', 'pri'); ed.addEventListener('click', () => { fillForm(c, e); curId = e.id; src = e.src; curPhoto = ph; setEditing(e); setOCR([]); show('scan'); go(2); });
+  let rr = null;
+  if (ph && aiOn()) { rr = el('button', e.src === 'Photo (AI)' ? 'Re-read card with AI' : 'Improve with AI'); rr.addEventListener('click', async () => {
+    if (!navigator.onLine) { st.textContent = 'You\'re offline — try again when you have signal.'; st.className = 'status bad'; return; }
+    rr.disabled = true; st.textContent = 'Reading the card photo with AI…'; st.className = 'status';
+    try { const bmp = await toBitmap(await (await fetch(ph)).blob()); let nc; try { nc = await aiRead(bmp); } finally { bmp.close && bmp.close(); }
+      const merged = Object.assign({}, c); F.forEach(([k]) => { if (nc[k] && k !== 'notes') merged[k] = nc[k]; }); if (nc.notes && !(c.notes || '').includes(nc.notes)) merged.notes = [c.notes, nc.notes].filter(Boolean).join(' — ');
+      fillForm(merged, e); curId = e.id; src = 'Photo (AI)'; e.src = 'Photo (AI)'; curPhoto = ph; setEditing(e); setOCR([]); show('scan'); go(2); status('st2', 'Updated with AI — check the details, then Save & continue.', 'ok');
+    } catch (err) { st.textContent = 'AI reading didn\'t work: ' + (err.message || err); st.className = 'status bad'; }
+    finally { rr.disabled = false; } }); }
   const sv = el('button', 'Save to phone'); sv.addEventListener('click', async () => { const w = await saveOut(vcfBlob(vcOf(e, $('defPhoto').checked ? ph : null)), fileName(c, 'Contact'), 'contacts', e.events[e.events.length - 1]); mark(e, 'downloaded'); st.textContent = `Saved to ${w} — open it, then Add to contacts.`; st.className = 'status ok'; });
   const fw = el('button', 'Follow up…'); fw.addEventListener('click', () => { fillForm(c, e); curId = e.id; curPhoto = ph; show('scan'); go(4); });
-  acts.append(ed, sv, fw);
+  acts.append(ed, sv, fw); if (rr) acts.append(rr);
   const num = c.mobile || c.phone;
   if (num) { const a = el('a', 'Call'); a.href = 'tel:' + intl(num); acts.append(a); }
   const del = el('button', 'Delete', 'del'); acts.append(del);
@@ -830,8 +893,8 @@ function renderActs() {
 /* ---------- more ---------- */
 function morePane(p) {
   $('moreMenu').hidden = !!p; document.querySelectorAll('.pane').forEach(x => x.hidden = x.dataset.pane !== p);
-  $('mTitle').textContent = p ? ({ qr: 'My QR code', me: 'My details', tpl: 'Messages', loc: 'Save location', sync: 'Backup & sync', install: 'Install & offline', danger: 'Danger zone' })[p] : 'More';
-  if (p === 'qr') drawMyQR(); if (p === 'install') renderInstall(); if (p === 'sync') renderBk(); if (p === 'loc') renderLoc();
+  $('mTitle').textContent = p ? ({ qr: 'My QR code', ai: 'AI card reading', me: 'My details', tpl: 'Messages', loc: 'Save location', sync: 'Backup & sync', install: 'Install & offline', danger: 'Danger zone' })[p] : 'More';
+  if (p === 'qr') drawMyQR(); if (p === 'ai') renderAI(); if (p === 'install') renderInstall(); if (p === 'sync') renderBk(); if (p === 'loc') renderLoc();
   $('v-more').querySelector('.scroll').scrollTop = 0; badges();
 }
 $('moreMenu').addEventListener('click', e => { const b = e.target.closest('button[data-p]'); if (b) morePane(b.dataset.p); });
@@ -847,6 +910,27 @@ M.forEach(([k]) => $('m_' + k).addEventListener('input', () => { store.set('ctc_
 function setupNote() { const me = getMine(); $('setup').hidden = !!(me.first && (me.email || me.mobile)); }
 $('btnSetup').addEventListener('click', () => { show('more'); morePane('me'); });
 $('btnReset').addEventListener('click', () => { TPL.forEach(([id, k, d]) => { $(id).value = d; store.set(k, d); }); mailEdited = smsEdited = false; refreshMsgs(); toast('Default messages restored.'); });
+
+/* ---------- AI reading pane ---------- */
+function renderAI() {
+  const k = aiKey(); $('aiKey').value = k; $('aiOnChk').checked = store.get('ctc_aion', true); $('aiModel').value = store.get('ctc_aimodel', 'fast');
+  $('aiState').textContent = !k ? 'Off — no API key yet' : !store.get('ctc_aion', true) ? 'Off (switched off)' : navigator.onLine ? 'On — cards are read with AI while online' : 'On — offline now, reading on the phone';
+  $('aiMenu').textContent = k && store.get('ctc_aion', true) ? 'On when online' : 'Off';
+}
+$('aiSave').addEventListener('click', () => { store.set('ctc_aikey', $('aiKey').value.trim()); renderAI(); status('stAI', $('aiKey').value.trim() ? 'Key saved on this phone. Tap "Test" to check it.' : 'Key removed. Cards will be read on the phone.', 'ok'); });
+$('aiShow').addEventListener('click', () => { const t = $('aiKey').type === 'password' ? 'text' : 'password'; $('aiKey').type = t; $('aiShow').textContent = t === 'password' ? 'Show' : 'Hide'; });
+$('aiOnChk').addEventListener('change', () => { store.set('ctc_aion', $('aiOnChk').checked); renderAI(); });
+$('aiModel').addEventListener('change', () => { store.set('ctc_aimodel', $('aiModel').value); });
+$('aiTest').addEventListener('click', async () => {
+  if ($('aiKey').value.trim() !== aiKey()) store.set('ctc_aikey', $('aiKey').value.trim());
+  if (!aiKey()) return status('stAI', 'Paste your API key first.', 'bad');
+  if (!navigator.onLine) return status('stAI', 'You\'re offline — test when you have signal.', 'bad');
+  status('stAI', 'Testing…');
+  try { const t = await callClaude([{ type: 'text', text: 'Reply with just the word OK.' }], 10, 20000); status('stAI', /ok/i.test(t) ? 'Working ✓ — new cards will be read with AI when you\'re online.' : 'Connected, but got an unexpected reply: ' + t.slice(0, 60), 'ok'); }
+  catch (e) { status('stAI', 'Not working: ' + (e.message || e), 'bad'); }
+  renderAI();
+});
+setTimeout(() => { const k = aiKey(); $('aiMenu').textContent = k && store.get('ctc_aion', true) ? 'On when online' : 'Off'; }, 0);
 
 /* ---------- save location pane ---------- */
 async function renderLoc() {

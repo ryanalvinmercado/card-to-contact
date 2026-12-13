@@ -285,6 +285,7 @@ ol.howto{margin:0;padding-left:20px;display:grid;gap:6px;font-size:15px}
   <div class="scroll"><div class="wrap">
     <div class="menu" id="moreMenu">
       <button data-p="qr">My QR code<span>Let people scan your card</span></button>
+      <button data-p="ai">AI card reading<span id="aiMenu">Off</span></button>
       <button data-p="me">My details<span>Name, title, number, email</span></button>
       <button data-p="tpl">Messages<span>Text and email templates, privacy line</span></button>
       <button data-p="loc">Save location<span id="locMenu">Where files go</span></button>
@@ -298,6 +299,30 @@ ol.howto{margin:0;padding-left:20px;display:grid;gap:6px;font-size:15px}
       <div class="qrbox" id="myQR"></div>
       <p class="hint" style="text-align:center">They point their camera at this and tap the contact that pops up.</p>
       <div class="acts" style="margin-top:10px"><button id="btnMyVcf">Save my .vcf</button></div>
+    </div>
+
+    <div class="pane" data-pane="ai" hidden>
+      <div class="sub-h"><button class="pback">‹ More</button></div>
+      <div style="display:grid;gap:14px">
+        <div class="panel"><h3>AI card reading</h3>
+          <p class="hint" style="margin:0 0 10px">When you're online, cards are read by Claude — much better with logos, fancy fonts and crowded cards. Offline or on weak signal, the app reads on your phone instead, automatically. Quick-snaps read offline are re-read with AI once you're back online.</p>
+          <dl class="kv" style="margin-bottom:10px"><dt>Status</dt><dd id="aiState"></dd></dl>
+          <label>Anthropic API key<input type="password" id="aiKey" autocomplete="off" placeholder="sk-ant-…"></label>
+          <div class="acts" style="margin-top:8px"><button class="pri" id="aiSave">Save key</button><button id="aiTest">Test</button><button id="aiShow">Show</button></div>
+          <label class="chk"><input type="checkbox" id="aiOnChk"> Use AI when online</label>
+          <label>Model<select id="aiModel"><option value="fast">Fast and cheapest (Claude Haiku)</option><option value="best">Most accurate (Claude Sonnet)</option></select></label>
+          <div class="status" id="stAI"></div>
+        </div>
+        <div class="panel"><h3>Get a key (one time)</h3>
+          <ol class="howto">
+            <li>Open <b>console.anthropic.com</b> and sign up.</li>
+            <li><b>Billing</b>: add a small amount of credit and set a monthly spending limit.</li>
+            <li><b>API keys</b> → <b>Create key</b> → copy it.</li>
+            <li>Paste it above → <b>Save key</b> → <b>Test</b>.</li>
+          </ol>
+          <p class="hint">Each card costs a fraction of a peso with the fast model. The key is kept only on this phone and isn't in your backups. When AI reading is used, the card photo is sent to Anthropic to be read.</p>
+        </div>
+      </div>
     </div>
 
     <div class="pane" data-pane="me" hidden>
